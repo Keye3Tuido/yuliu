@@ -7,13 +7,16 @@ import os
 import sys
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer, Signal, Slot
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
+from . import __version__
 from .audio import list_input_devices
+from .autostart import AutostartError, get_autostart_manager
 from .config import AppConfig, ConfigStore
 from .controller import DictationController
 from .correction import LocalChatCorrector, check_llm_health
@@ -104,6 +107,7 @@ class YuliuApp(QObject):
         self.config_store = ConfigStore(self.paths.config_file)
         self.config = self.config_store.load()
         self._input = get_system_input()
+        self._autostart = get_autostart_manager()
         self._hotkeys = HotkeyManager(
             self.config.toggle_shortcut, self.config.hold_key, self.config.hold_enabled
         )
@@ -144,6 +148,7 @@ class YuliuApp(QObject):
         self.window.permissions_requested.connect(self._on_permissions_requested)
         self.window.devices_refresh_requested.connect(lambda: self._refresh_devices(notify=True))
         self.window.hidden_to_tray.connect(self._on_hidden_to_tray)
+        self.window.close_to_quit.connect(self.quit_app)
         self.tasks.progress.connect(self._on_task_progress)
         self.tasks.done.connect(self._on_task_done)
         self.controller.notice.connect(self._on_notice)
@@ -153,15 +158,17 @@ class YuliuApp(QObject):
         self.controller.preview_changed.connect(self.window.preview_changed)
 
     def _bootstrap(self) -> None:
-        logger.info("app_start version=%s platform=%s models_dir=%s", "0.1.0", sys.platform, self.paths.models_dir)
+        logger.info("app_start version=%s platform=%s models_dir=%s", __version__, sys.platform, self.paths.models_dir)
         self._refresh_devices(notify=False)
         self._refresh_permissions()
+        self._init_autostart()
         self._refresh_asr_initial()
         self._refresh_llm()
 
     def _setup_tray(self) -> None:
         if os.environ.get("YULIU_DISABLE_TRAY") == "1" or not QSystemTrayIcon.isSystemTrayAvailable():
             self.window.set_hide_on_close(False)
+            self.qt_app.setQuitOnLastWindowClosed(True)
             return
         tray = QSystemTrayIcon(make_icon(), self)
         tray.setToolTip("语流 · 待命")
@@ -177,8 +184,40 @@ class YuliuApp(QObject):
         tray.activated.connect(self._on_tray_activated)
         tray.show()
         self.tray = tray
-        self.window.set_hide_on_close(True)
+        self._apply_window_behavior()
         self.qt_app.setQuitOnLastWindowClosed(False)
+
+    def _apply_window_behavior(self) -> None:
+        """Closing hides only when a tray exists and the user wants background mode."""
+        self.window.set_hide_on_close(bool(self.tray is not None and self.config.continue_in_background))
+
+    def _init_autostart(self) -> None:
+        self.window.set_autostart_availability(self._autostart.supported, self._autostart.reason)
+        if not self._autostart.supported:
+            if self.config.autostart:
+                self.config = replace(self.config, autostart=False)
+                try:
+                    self.config_store.save(self.config)
+                except OSError:
+                    pass
+                self.controller.update_config(self.config)
+                self.window.mark_settings_saved(self.config)
+            return
+        if not self.config.autostart:
+            return
+        try:
+            # Re-write the entry on every start so moving the install keeps it valid.
+            self._autostart.set_enabled(True)
+        except Exception as exc:
+            logger.warning("autostart_sync_failed type=%s", type(exc).__name__)
+            self.config = replace(self.config, autostart=False)
+            try:
+                self.config_store.save(self.config)
+            except OSError:
+                pass
+            self.controller.update_config(self.config)
+            self.window.mark_settings_saved(self.config)
+            self.window.show_notice("开机自启设置无法更新，已取消勾选：" + str(exc)[:120], "warn")
 
     # -- window / tray helpers ------------------------------------------
     def show_window(self, page: int | None = None) -> None:
@@ -489,6 +528,18 @@ class YuliuApp(QObject):
     # -- settings / notices ---------------------------------------------
     def _on_settings_saved(self, cfg: AppConfig) -> None:
         old = self.config
+        autostart_error = ""
+        if not self._autostart.supported and cfg.autostart:
+            cfg = replace(cfg, autostart=False)
+        # Apply the startup change before writing settings. If the OS refuses,
+        # keep the previous checkbox state instead of claiming it succeeded.
+        if self._autostart.supported and (cfg.autostart != old.autostart or cfg.autostart):
+            try:
+                self._autostart.set_enabled(cfg.autostart)
+            except Exception as exc:
+                autostart_error = str(exc)[:150]
+                logger.warning("autostart_update_failed type=%s", type(exc).__name__)
+                cfg = replace(cfg, autostart=old.autostart)
         try:
             self.config_store.save(cfg)
         except OSError as exc:
@@ -498,8 +549,13 @@ class YuliuApp(QObject):
         self.config = cfg
         self.controller.update_config(cfg)
         self.window.mark_settings_saved(cfg)
+        self._apply_window_behavior()
         self._refresh_devices(notify=False)
-        self.window.show_notice("设置已保存。", "success")
+        if autostart_error:
+            self.window.show_notice(
+                "其他设置已保存，但开机自启更新失败：" + autostart_error, "warn")
+        else:
+            self.window.show_notice("设置已保存。", "success")
         if (cfg.correction_enabled != old.correction_enabled
                 or cfg.external_llm_url != old.external_llm_url):
             self._refresh_llm()
@@ -508,10 +564,11 @@ class YuliuApp(QObject):
 
     def _on_notice(self, message: str, kind: str) -> None:
         self.window.show_notice(message, kind)
-        if self.tray is not None and not self.window.isVisible():
-            icon = (QSystemTrayIcon.MessageIcon.Warning if kind in ("warn", "error")
-                    else QSystemTrayIcon.MessageIcon.Information)
-            self.tray.showMessage("语流", message, icon, 3500)
+        # While hidden, only warnings/errors interrupt with a tray notification.
+        # Routine "listening"/"ready" notices are visible in the window and
+        # tray tooltip; ballooning every session would make background use noisy.
+        if self.tray is not None and not self.window.isVisible() and kind in ("warn", "error"):
+            self.tray.showMessage("语流", message, QSystemTrayIcon.MessageIcon.Warning, 3500)
 
     def _on_controller_state(self, state: str) -> None:
         if self.tray is not None:
@@ -526,8 +583,11 @@ class YuliuApp(QObject):
                 self.tray.setToolTip("语流 · 待命")
 
 
-def run_gui(argv: list[str] | None = None) -> int:
+def run_gui(argv: list[str] | None = None, *, start_hidden: bool = False) -> int:
     argv = list(sys.argv if argv is None else argv)
+    if start_hidden:
+        # Qt does not need our own launcher flag; keep its argument parsing clean.
+        argv = [argument for argument in argv if argument != "--background"]
     app = QApplication.instance() or QApplication(argv)
     app.setApplicationName("Yuliu")
     app.setApplicationDisplayName("语流")
@@ -538,5 +598,10 @@ def run_gui(argv: list[str] | None = None) -> int:
     setup_logging(paths.logs_dir)
     apply_theme(app)
     bridge = YuliuApp(app, paths=paths)
-    bridge.window.show()
+    if start_hidden and bridge.tray is not None:
+        logger.info("started_hidden_in_background")
+    else:
+        if start_hidden:
+            logger.info("background_requested_without_tray_showing_window")
+        bridge.window.show()
     return int(app.exec())

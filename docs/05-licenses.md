@@ -26,9 +26,10 @@
 | PyObjC（ApplicationServices、Quartz） | MIT | 仅 macOS；辅助功能 API |
 | PyInstaller（开发/发布工具） | GPL-2.0-or-later，带 bootloader 例外 | 仅打包阶段，不改变应用代码许可 |
 | pytest | MIT | 仅测试 |
+| GitHub Actions（官方 actions/*）与 softprops/action-gh-release | MIT（各仓库） | 仅 CI/发布工作流使用，不随应用运行时分发 |
 
 **发布安装包前**应根据实际随包分发的内容生成完整的第三方许可包（尤其是 PySide6 的 LGPL 文本、Qt 插件、模型/运行时许可证原文），并在“关于/许可”中提供查看方式。当前仓库提供的是上述工程清单，不替代发布时的合规核对。
 
 ## 设计与代码来源
 
-本项目没有复制 VoiceInk（GPL-3.0）的代码。竞品调研中的公有概念（如流式预览、光标附近气泡、端侧修正、失败回退原文）只作为产品与架构参考，来源见 [先行调研](01-research.md)。本项目实现了自己的状态机、差异写入逻辑、守卫、UI 与脚本，并按上述依赖许可使用第三方库。
+本项目没有复制 VoiceInk（GPL-3.0）、Handy 或其他参考项目的代码。竞品调研中的公有概念（如流式预览、光标附近气泡、端侧修正、失败回退原文）只作为产品与架构参考，来源见 [先行调研](01-research.md) 与 [ADR 0002](adr/0002-fork-and-model-strategy.md)。本项目实现了自己的状态机、差异写入逻辑、守卫、UI 与脚本，并按上述依赖许可使用第三方库。v0.2 的开机自启使用 Python 标准库（winreg / plistlib / launchctl），没有新增第三方依赖。若未来 fork 其他项目，必须保留其 LICENSE、版权与 NOTICE，并明确标注修改部分。

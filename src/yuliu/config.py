@@ -26,6 +26,8 @@ class AppConfig:
     correction_timeout_ms: int = 2200
     final_correction_timeout_ms: int = 4500
     show_preview: bool = True
+    autostart: bool = False
+    continue_in_background: bool = True
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

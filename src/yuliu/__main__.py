@@ -36,6 +36,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--benchmark", type=Path, metavar="WAV", help="测量一个 WAV 的流式识别耗时并输出 JSON")
     parser.add_argument("--realtime", action="store_true", help="配合 --transcribe/--benchmark 模拟实时喂音频")
     parser.add_argument("--models-dir", type=Path, default=None, help="覆盖默认模型目录")
+    parser.add_argument("--background", action="store_true", help="启动桌面应用但不显示主窗口，留在托盘/后台（配合开机自启）")
     return parser
 
 
@@ -162,6 +163,12 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     from .paths import AppPaths
+    if args.realtime and args.transcribe is None and args.benchmark is None:
+        parser.error("--realtime 需要配合 --transcribe 或 --benchmark")
+    if args.background and any(value is not None for value in (args.transcribe, args.benchmark)):
+        parser.error("--background 仅用于启动桌面应用，不能与 --transcribe/--benchmark 同用")
+    if args.background and (args.diagnose or args.list_devices):
+        parser.error("--background 仅用于启动桌面应用")
     if args.list_devices:
         from .audio import list_input_devices
         devices = list_input_devices()
@@ -179,10 +186,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run_transcribe(args)
     if args.benchmark is not None:
         return _run_benchmark(args)
-    if argv:
-        parser.error("未知参数组合。无参数启动桌面应用。")
     from .app import run_gui
-    return run_gui()
+    return run_gui(start_hidden=bool(args.background))
 
 
 if __name__ == "__main__":

@@ -1,32 +1,41 @@
-# 打包
+# 打包、一键启动与后台运行
 
-## Windows（已在当前仓库构建并冒烟）
+## 一键启动（源码）
 
-要求：Windows 10/11 x64、Python 3.10+（本次用 3.14.11）、已安装项目依赖与 PyInstaller。
+- **Windows**：双击仓库根目录 `Yuliu.cmd`。首次自动创建 `.venv` 并安装依赖；之后用 venv 的 `pythonw.exe -m yuliu` 启动，不保留控制台窗口。`YULIU_LAUNCHER_CONSOLE=1` 可强制使用有控制台的 python.exe（诊断用），`cmd /c "set YULIU_LAUNCHER_CONSOLE=1&& Yuliu.cmd --version"` 应输出 `yuliu 0.2.0`。
+- **macOS**：双击 `Yuliu.command`（Git 索引保留了 100755 可执行位）。首次自动安装依赖；它会打开终端并 `exec` 到桌面应用。发布包的 `Yuliu.app` 是更接近普通桌面应用的入口。
+- **后台**：`python -m yuliu --background` 启动后不显示主窗口，驻留托盘（Windows）/ 菜单栏（macOS）；没有托盘时退回显示窗口，避免假后台。
+- **自启**：设置 → “启动与后台”可勾选开机自启，默认关闭。Windows 写 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `Yuliu` 值，macOS 写 `~/Library/LaunchAgents/io.yuliu.app.autostart.plist` 并调用 `launchctl bootstrap`；命令来自当前运行时，带 `--background`。无需管理员权限。关闭主窗口是否继续后台运行由“关闭主窗口后继续在后台运行”复选框决定（有托盘时默认开启）。
+
+## Windows（v0.2 已本地重建并冒烟）
 
     .\.venv\Scripts\python.exe -m pip install pyinstaller
     .\.venv\Scripts\pyinstaller.exe --noconfirm --clean Yuliu.spec
 
-产物在 dist/Yuliu/（onedir，约 193 MB）：双击 Yuliu.exe。dist/ 与 build/ 被 .gitignore 忽略，不提交；模型也不随包提供，首次启动后在应用内下载。Yuliu.spec 是本次验证时 PyInstaller 6.22.3 生成并实际构建成功的 Windows 规格（entry 为 packaging/entry.py）。
+产物：`dist/Yuliu/Yuliu.exe`（onedir，约 193 MB；`dist/`、`build/` 被 .gitignore 忽略，不提交）。模型仍由应用内首次下载。窗口程序（console=False）不适合从命令行读输出；CLI 请运行源码 `python -m yuliu ...`。
 
-已做的打包验证：在设置为 Qt offscreen、禁用热键与托盘、独立 YULIU_HOME 的条件下启动 dist/Yuliu/Yuliu.exe；日志中出现 task_finished key=load_asr ok=True 与 task_finished key=start_llm:1 ok=True，且进程保持运行。没有在真实桌面上启动该包进行人工操作（遵守不占前台的要求）。
+**单文件便携版（推荐给最终用户的一键启动）**：
 
-注意：console=False 的窗口程序里 sys.stdout 不可用于 CLI 输出；命令行诊断请从源码运行 python -m yuliu。若要分发命令行工具，另行创建 console=True 的入口。
+    .\.venv\Scripts\pyinstaller.exe --noconfirm --clean YuliuPortable.spec
 
-## macOS（尚未真机验证的构建路径）
+生成 `dist/YuliuPortable.exe`（约 73.6 MB，PyInstaller onefile）。冒烟：在独立 YULIU_HOME、Qt offscreen、禁用热键/托盘下启动，约 4.5 秒内日志出现 `app_start version=0.2.0`、`task_finished key=load_asr ok=True` 与 `task_finished key=start_llm:1 ok=True`。单文件首次启动需先解压到临时目录，所以比 onedir 启动略慢；日志、模型与设置仍存用户数据目录。发布工作流已改用这个单文件产物作为 Windows 下载。
 
-在 Apple Silicon Mac 上：
+打包验证方式：设置 Qt offscreen、禁用热键与托盘、独立 YULIU_HOME，在后台启动 `dist/Yuliu/Yuliu.exe`，检查日志确认 ASR 与本地 Qwen 服务装载。没有用该包做真实桌面前台操作。强制结束父进程可能留下只监听回环的 llama-server，正常“退出语流”会在 cleanup 停止它。
+
+## macOS .app（已写导入与 CI 路径，未真机验证）
 
     python3 -m venv .venv && source .venv/bin/activate
-    python -m pip install -e '.[dev]' pyinstaller
-    pyinstaller --noconfirm --clean --windowed --name Yuliu \
-      --icon assets/icon.icns --paths src --osx-bundle-identifier io.yuliu.app \
-      --collect-all sherpa_onnx --collect-all sounddevice \
-      --collect-submodules pynput --collect-submodules yuliu \
-      packaging/entry.py
+    python -m pip install -e '.[dev]'
+    python -m PyInstaller --noconfirm --clean packaging/yuliu_macos.spec
 
-必须在 .app 的 Info.plist 中提供 NSMicrophoneUsageDescription（以及需要的辅助功能/音频输入说明）。推荐改用提交的 .spec 的 macOS 分支或 PyInstaller 的 info_plist 配置加入该键；当前仓库的 Yuliu.spec 只按 Windows 路径验证。随后执行 codesign/notarize（可选但发布需要），并完成 docs/04-macos-checklist.md。PyObjC 的 ApplicationServices/Quartz、sounddevice 的 PortAudio、sherpa-onnx 的原生库是否完整进入 bundle 需要逐项实测。
+`packaging/yuliu_macos.spec` 会生成 `dist/Yuliu.app`：Info.plist 设置 `CFBundleDisplayName=语流`、`LSMinimumSystemVersion=13.0`、`LSUIElement=true`（菜单栏应用，不显示 Dock 图标）和 `NSMicrophoneUsageDescription`；图标使用 `assets/icon.icns`，收集 sherpa-onnx、sounddevice、pynput/PyObjC 等资源。它尚未在真实 macOS 运行；需要人工完成 docs/04-macos-checklist.md，再用 codesign / notarize（可选但正式发布建议）签名。
+
+## GitHub Actions 发布
+
+- `.github/workflows/ci.yml`：Windows 与 macOS 的 Python 3.12 测试。
+- `.github/workflows/release.yml`：手动触发或推送 `v*` 标签时，在 windows-latest / macos-14 上分别构建并上传 `Yuliu-Windows-x64.zip`、`Yuliu-macOS-arm64.zip`；标签触发会创建 GitHub Release 并附上两个 zip（softprops/action-gh-release，需 contents: write）。产物未签名，下载 macOS 包后可能需要在 Finder 中右键打开；正式发布请先签名/公证，并附上第三方许可文本包。
+- 工作流新增部分尚未在本机真实 GitHub Actions 上运行；本地已验证 Windows onedir 构建/冒烟与 macOS spec 语法。
 
 ## 运行时与数据位置
 
-打包应用不会在 exe 旁找到源码 checkout 的 models/，因此模型默认使用数据目录下的 models/（Windows %APPDATA%\Yuliu\models，macOS ~/Library/Application Support/Yuliu/models）。可用 YULIU_MODELS_DIR 指向已有模型目录做测试。llama-server 子进程从模型运行时目录启动；正常退出会停止它，强制结束父进程可能留下一个仅本机回环、带随机 API key 的 llama-server 进程，开发测试后应确认并清理。
+打包应用默认使用用户数据目录的 models/（Windows `%APPDATA%\Yuliu\models`，macOS `~/Library/Application Support/Yuliu/models`）；可用 `YULIU_MODELS_DIR` 指向已有模型目录做测试。llama-server 从模型运行时目录启动，正常退出会停止它；强制结束父进程可能留下孤儿进程，应确认清理。

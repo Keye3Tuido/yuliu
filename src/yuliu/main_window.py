@@ -63,6 +63,7 @@ class MainWindow(QMainWindow):
     permissions_requested = Signal()
     devices_refresh_requested = Signal()
     hidden_to_tray = Signal()
+    close_to_quit = Signal()
 
     def __init__(self, config: AppConfig, paths, parent=None):
         super().__init__(parent)
@@ -72,6 +73,7 @@ class MainWindow(QMainWindow):
         self._state = "idle"
         self._devices = []
         self._hide_on_close = False
+        self._autostart_supported = True
         self._force_close = False
         self._asr_state = "missing"
         self._llm_state = "disabled"
@@ -427,7 +429,7 @@ class MainWindow(QMainWindow):
     # -- settings page ---------------------------------------------------
     def _build_settings_page(self) -> QScrollArea:
         scroll, box = self._new_scroll_page()
-        self._page_header(box, "设置", "快捷键、麦克风与修正方式。保存后立即生效，并在下次听写时使用。")
+        self._page_header(box, "设置", "快捷键、麦克风、修正与后台运行。保存后立即生效，并在下次听写时使用。")
 
         perm_card, perm_box = self._card((18, 13, 18, 13), 8)
         row = _hbox(spacing=12)
@@ -499,6 +501,20 @@ class MainWindow(QMainWindow):
         mic_box.addWidget(self.mic_hint)
         box.addWidget(mic_card)
 
+        startup_card, startup_box = self._card()
+        startup_box.addWidget(_label("启动与后台", "sectionTitle"))
+        self.autostart_check = QCheckBox("开机时自动启动语流（后台运行）")
+        startup_box.addWidget(self.autostart_check)
+        self.autostart_note = _label(
+            "登录后自动驻留系统托盘 / 菜单栏，按快捷键就能听写。不会自动打开主窗口。", "tiny", wrap=True)
+        startup_box.addWidget(self.autostart_note)
+        self.background_check = QCheckBox("关闭主窗口后继续在后台运行（系统托盘 / 菜单栏）")
+        startup_box.addWidget(self.background_check)
+        startup_box.addWidget(_label(
+            "取消勾选后，关闭主窗口会退出语流，快捷键也随之停止；需要彻底退出时始终可使用托盘菜单的“退出”。",
+            "tiny", wrap=True))
+        box.addWidget(startup_card)
+
         corr_card, corr_box = self._card()
         corr_box.addWidget(_label("智能修正", "sectionTitle"))
         self.correction_check = QCheckBox("启用本地 AI 修正（识别文字会先上屏，不等待模型）")
@@ -556,6 +572,17 @@ class MainWindow(QMainWindow):
     def set_hide_on_close(self, enabled: bool) -> None:
         self._hide_on_close = bool(enabled)
 
+    def set_autostart_availability(self, supported: bool, reason: str = "") -> None:
+        self._autostart_supported = bool(supported)
+        if supported:
+            self.autostart_check.setEnabled(True)
+            self.autostart_note.setText(
+                "登录后自动驻留系统托盘 / 菜单栏，按快捷键就能听写。不会自动打开主窗口。")
+        else:
+            self.autostart_check.setChecked(False)
+            self.autostart_check.setEnabled(False)
+            self.autostart_note.setText(reason or "当前平台未实现开机自启（支持 Windows 与 macOS）。")
+
     def force_close(self) -> None:
         self._force_close = True
         self.close()
@@ -567,6 +594,8 @@ class MainWindow(QMainWindow):
             self.hidden_to_tray.emit()
         else:
             event.accept()
+            if not self._force_close:
+                self.close_to_quit.emit()
 
     # -- external status setters ----------------------------------------
     def show_notice(self, message: str, kind: str = "info") -> None:
@@ -813,6 +842,8 @@ class MainWindow(QMainWindow):
         self.hold_edit.setEnabled(bool(cfg.hold_enabled))
         self.correction_check.setChecked(bool(cfg.correction_enabled))
         self.external_llm_edit.setText(cfg.external_llm_url)
+        self.autostart_check.setChecked(bool(cfg.autostart) and self._autostart_supported)
+        self.background_check.setChecked(bool(cfg.continue_in_background))
         self.toggle_key_label.setText(format_shortcut(toggle_tokens))
         self.toggle_hint_label.setText("按一次开始 · 再按一次停止")
         if cfg.hold_enabled:
@@ -845,6 +876,8 @@ class MainWindow(QMainWindow):
             microphone=microphone,
             correction_enabled=bool(self.correction_check.isChecked()),
             external_llm_url=external.rstrip("/"),
+            autostart=bool(self.autostart_check.isChecked()) and self._autostart_supported,
+            continue_in_background=bool(self.background_check.isChecked()),
         )
 
     def _on_save_clicked(self) -> None:
@@ -884,6 +917,8 @@ class MainWindow(QMainWindow):
         self.hold_enabled_check.setChecked(cfg.hold_enabled)
         self.correction_check.setChecked(cfg.correction_enabled)
         self.external_llm_edit.setText(cfg.external_llm_url)
+        self.autostart_check.setChecked(False if not self._autostart_supported else cfg.autostart)
+        self.background_check.setChecked(cfg.continue_in_background)
         self.mic_combo.setCurrentIndex(0)
         self.settings_feedback.setText("已填入默认值，点击“保存设置”后生效")
         self._clear_shortcut_error()

@@ -33,14 +33,25 @@
 - [ ] 外部本地服务地址（例如 Ollama 的 /v1）可用；关闭“启用本地 AI 修正”后快路径仍正常。
 - [ ] 低端内存压力（8 GB）下首次加载与服务启动无崩溃；必要时记录可接受的延迟。
 
-## 5. 打包与签名
+## 5. 一键启动、后台与自启（v0.2）
+
+- [ ] 在 Finder 中双击仓库根目录 `Yuliu.command`：首次自动建 `.venv`、安装依赖并启动；后续直接启动。确认 Git 保留了可执行位（`git ls-files -s Yuliu.command` 显示 100755）。
+- [ ] 运行 `Yuliu.app`（由 `packaging/yuliu_macos.spec` 构建）：应用出现菜单栏项，主窗口可打开；`LSUIElement=true` 时 Dock 不显示图标是预期行为。
+- [ ] `python -m yuliu --background`（或 `.app/Contents/MacOS/Yuliu --background`）启动后没有主窗口，但菜单栏图标与快捷键可用；点击菜单栏“打开语流”可显示窗口。
+- [ ] 设置 → 启动与后台：勾选“开机时自动启动语流”并保存，确认 `~/Library/LaunchAgents/io.yuliu.app.autostart.plist` 存在、`ProgramArguments` 含 `--background`、`RunAtLoad=true`；`launchctl print gui/$(id -u)/io.yuliu.app.autostart` 可找到服务。
+- [ ] 注销并重新登录：应用出现在菜单栏而非打开窗口，热键可用。取消勾选并保存后 plist 被移除、服务卸载，重新登录不再启动。
+- [ ] 勾选/取消“关闭主窗口后继续在后台运行”并分别测试：隐藏到菜单栏 / 关闭即退出并停止热键。托盘菜单“退出语流”始终退出。
+- [ ] 开启自启后移动 `.app` 或源码目录，重启应用一次（或在设置中重新保存）确认命令刷新到新位置。
+- [ ] 注意：LaunchAgent 的 `launchctl bootstrap/bootout` 分支尚未在真机执行；如果系统返回错误，设置页应回退复选框并提示。
+
+## 6. 打包与签名
 
 - [ ] 在 mac 上构建 .app；图标、Info.plist、sherpa-onnx/sounddevice 的原生动态库都包含且签名有效。
 - [ ] `codesign --verify --deep --strict` 通过；可选的 notarize 流程完成；Gatekeeper 下首次打开可用。
 - [ ] 打包应用内启动 Python 子进程 llama-server 的路径与权限正确（应用翻译、Hardened Runtime 例外如需）。
 - [ ] 将实测环境、结果和未通过项写入 docs/03-test-report.md。
 
-## 6. 已知实现细节/风险
+## 7. 已知实现细节/风险
 
 - 焦点读取使用 ApplicationServices AXUIElement；写入使用 pynput macOS Controller（CGEventKeyboardSetUnicodeString）。
 - caret 位置依赖 AXSelectedTextRange + AXBoundsForRange；取不到时会回退到控件位置/鼠标，应记录哪些应用命中哪一级回退。

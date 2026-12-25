@@ -1,6 +1,6 @@
 # 语流架构与安全边界
 
-本文描述 v0.1.0 的实际实现。产品约定见 [产品定义](00-product.md)，证据与选型见 [先行调研](01-research.md)。
+本文描述 v0.2.0 的实际实现。产品约定见 [产品定义](00-product.md)，证据与选型见 [先行调研](01-research.md)，模型/fork 决策见 [ADR 0002](adr/0002-fork-and-model-strategy.md)。
 
 ## 1. 一页总览
 
@@ -186,7 +186,7 @@
 - 模型目录：`$YULIU_MODELS_DIR` > 源码仓库 `models/`（存在时）> `<home>/models`；打包后用 `<home>/models`。
 - `YULIU_HOME` 覆盖 home（隔离测试）；`YULIU_DISABLE_HOTKEYS=1`、`YULIU_DISABLE_TRAY=1` 用于无交互冒烟；`YULIU_LLAMA_SERVER` 可指向 llama-server。
 - 配置 `<home>/config.json`（原子替换）；日志 `<home>/logs/yuliu.log`。
-- 关闭主窗口会隐藏到托盘；真正退出用托盘菜单。退出时停止本次启动的 llama-server、热键监听与控制器。
+- 有系统托盘且 `continue_in_background=true`（默认）时，关闭主窗口隐藏到托盘；取消勾选后关闭窗口会退出。彻底退出用托盘菜单；退出时停止 llama-server、热键、控制器与定时器。
 
 ## 8. 取舍与尚未覆盖
 
@@ -195,3 +195,12 @@
 - 没有热插拔恢复、领域热词、个人词典 UI、翻译或格式化。
 - macOS 仍需真机验收：见 [macOS 验收清单](04-macos-checklist.md)。
 - Windows 真实输入验证覆盖了 WinUI Notepad、真实 SendInput Unicode 与退格；浏览器和 Electron 的实际输入兼容性仍需逐应用确认。
+
+## 9. 启动、后台与开机自启（v0.2）
+
+- **启动入口**：`Yuliu.cmd` 双击后确保 `.venv` 与依赖存在，再用 `pythonw.exe -m yuliu` 启动（传 `--background` 可只驻留托盘）；`Yuliu.command` 是 macOS 的等价脚本。`YULIU_LAUNCHER_CONSOLE=1` 可让 Windows 启动器使用有控制台的 python.exe 便于诊断。
+- **PyInstaller 分发**：Windows 的 `Yuliu.spec` 构建 onedir 可执行目录；macOS 的 `packaging/yuliu_macos.spec` 构建 `.app`（`LSUIElement=true`，菜单栏应用）。GitHub Actions `release.yml` 在版本标签上输出双平台 zip，签名/公证仍需人工补全。
+- **后台启动**：CLI `--background` 让 Qt 主循环运行、托盘存在时不显示主窗口；若没有托盘则退回显示窗口。它不依赖自动启动，可单独使用。
+- **开机自启**：`autostart.py` 使用当前用户范围的后端：Windows 写 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `Yuliu` 值；macOS 写 `~/Library/LaunchAgents/io.yuliu.app.autostart.plist` 并 `launchctl bootstrap`。命令统一为 `[当前解释器或打包 exe, (-m yuliu if source), --background]`，不请求管理员权限，不改系统级服务。
+- **配置**：`autostart` 默认 `false`（用户明确勾选后才写入 OS 设置）；`continue_in_background` 默认 `true`。保存设置时先尝试 OS 写入，失败则回退复选框与配置并显示错误；已启用时每次启动按当前位置刷新命令。关闭窗口：托盘存在且后台选项开启 → 隐藏；否则退出。
+- **安全边界**：自启是当前用户登录项，不含管理员、守护进程或隐藏遥测。macOS 的 LaunchAgent 与 `.app` 路径未真机验收；Windows 用隔离注册表键单元测试了写入/读取/删除，真实的注销再登录需人工确认。

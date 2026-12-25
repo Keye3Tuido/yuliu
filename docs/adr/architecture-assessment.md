@@ -30,7 +30,7 @@ Status: maintained by cleararch. Sections 1-3 are regenerated from the code on e
 | MET-01 | auto | pass | dependencies point at more stable components |
 | MET-02 | measure | info | stability and abstractness per component |
 | MET-03 | auto | pass | every component has D <= 0.3 |
-| MET-04 | measure | warn | D mean 0.58, variance 0.11 |
+| MET-04 | measure | warn | D mean 0.57, variance 0.12 |
 | MET-05 | auto | pass | no changing component in the zone of pain |
 | MET-06 | auto | pass | no component in the zone of uselessness |
 | MET-07 | measure | info | no saved release metrics yet (saved automatically at tagged commits) |
@@ -48,7 +48,7 @@ Status: maintained by cleararch. Sections 1-3 are regenerated from the code on e
 | BND-04 | measure | info | main holds 0 types and 1 branches |
 | BND-05 | measure | info | 0 partial boundaries (interface and its only implementations in one component) |
 | TST-01 | auto | pass | production code does not depend on tests |
-| TST-02 | measure | info | 0 test files exercise inner layers directly, 7 go through outer layers |
+| TST-02 | measure | info | 0 test files exercise inner layers directly, 8 go through outer layers |
 | TST-03 | measure | info | 0 test references to component internals, 0 tests coupled to 8 or more production files |
 | TST-04 | auto | pass | no test-support code inside production components |
 | TST-05 | measure | info | 0 inner components have no tests; 0 platform ties in inner layers |
@@ -59,7 +59,7 @@ Status: maintained by cleararch. Sections 1-3 are regenerated from the code on e
 | DEC-01 | measure | info | architecture debt: 0 baselined problems, 0 exceptions |
 | DEC-02 | measure | info | external libraries per layer; inner layers use 0 |
 | DEC-03 | measure | info | change rate per component (boundaries belong between different rates) |
-| DEC-04 | measure | info | 0 interfaces are neither implemented nor used; 0 have one implementation; 1 are used but implemented structurally or not at all |
+| DEC-04 | measure | info | 0 interfaces are neither implemented nor used; 0 have one implementation; 2 are used but implemented structurally or not at all |
 | DEC-05 | measure | info | 1 deployable units found |
 | DEC-06 | measure | info | decoupling mode: source-level (one deployable) |
 
@@ -107,7 +107,7 @@ no interface has 8 or more methods
 
 ```json
 {
-  "interfaces": 1,
+  "interfaces": 2,
   "max_methods": 6,
   "wide_interfaces": 0
 }
@@ -139,7 +139,7 @@ release metadata: CHANGELOG.md, pyproject.toml
   "cross_component_co_changes": 0,
   "files_per_component": {
     "packaging": 1,
-    "src-yuliu": 19,
+    "src-yuliu": 20,
     "src-yuliu-system": 4
   }
 }
@@ -152,8 +152,8 @@ stability and abstractness per component
 ```json
 {
   "src-yuliu": {
-    "A": 0.0,
-    "D": 0.25,
+    "A": 0.026,
+    "D": 0.224,
     "I": 0.75,
     "layer": "frameworks"
   },
@@ -168,13 +168,13 @@ stability and abstractness per component
 
 ### MET-04
 
-D mean 0.58, variance 0.11
+D mean 0.57, variance 0.12
 
 ```json
 {
-  "mean": 0.584,
+  "mean": 0.571,
   "outliers": [],
-  "variance": 0.111
+  "variance": 0.12
 }
 ```
 
@@ -251,13 +251,13 @@ main holds 0 types and 1 branches
 
 ### TST-02
 
-0 test files exercise inner layers directly, 7 go through outer layers
+0 test files exercise inner layers directly, 8 go through outer layers
 
 ```json
 {
-  "test_files": 7,
+  "test_files": 8,
   "test_only_inner_layers": 0,
-  "tests_through_outer_layers": 7
+  "tests_through_outer_layers": 8
 }
 ```
 - To decide: Do business-rule tests call use cases directly, without UI, database or framework?
@@ -310,10 +310,14 @@ external libraries per layer; inner layers use 0
     "http",
     "json",
     "pathlib",
+    "plistlib",
     "pytest",
     "queue",
+    "sys",
     "threading",
-    "time"
+    "time",
+    "uuid",
+    "winreg"
   ],
   "adapters": [
     "ApplicationServices",
@@ -345,20 +349,20 @@ external libraries per layer; inner layers use 0
     "os",
     "pathlib",
     "platform",
+    "plistlib",
     "pynput",
     "queue",
     "re",
     "secrets",
     "sherpa_onnx",
+    "shlex",
     "shutil",
     "socket",
     "sounddevice",
     "subprocess",
     "sys",
     "tarfile",
-    "tempfile",
-    "threading",
-    "time"
+    "tempfile"
   ]
 }
 ```
@@ -376,13 +380,13 @@ change rate per component (boundaries belong between different rates)
 
 ### DEC-04
 
-0 interfaces are neither implemented nor used; 0 have one implementation; 1 are used but implemented structurally or not at all
+0 interfaces are neither implemented nor used; 0 have one implementation; 2 are used but implemented structurally or not at all
 
 ```json
 {
-  "interfaces": 1,
+  "interfaces": 2,
   "unused": 0,
-  "used_without_explicit_implementation": 1,
+  "used_without_explicit_implementation": 2,
   "with_one_explicit_implementation": 0
 }
 ```
@@ -418,3 +422,4 @@ decoupling mode: source-level (one deployable)
 - **CMP-06** (2026-12-25, lead-agent): 通过 Reason: 跨模块共享的是协议、纯函数和固定测试模型，没有把变更原因不同的相似业务分支合并。主窗口状态文案与悬浮胶囊的绘制/交互目的不同，分别保留。
 - **CLS-03** (2026-12-25, lead-agent): 通过 Reason: SystemInput 协议、TranscriptState 的请求/回调与 Corrector 接口都以调用方的需要定义，没有暴露 llama-server 或 ASR 内部结构。模型结果通过小的 CorrectionOutcome 数据传递。
 - **BND-02** (2026-12-25, lead-agent): 部分通过（首版取舍） Reason: MainWindow 直接选择状态文案和表单状态，尚未把 presenter/view-model 独立成类。对单窗口单语言首版这是降低复杂度的取舍；核心会话状态已经在 controller/transcript，若新增第二视图、主题或本地化，应抽出 ViewModel 并补测试。
+- **CMP-01** (2026-12-25, lead-agent): 通过（v0.2 复核） Reason: 本次新增的 autostart.py 只对应当前用户管理登录项这一职责；app.py 负责应用生命周期、后台启动与设置协调；main_window.py 只拥有设置表单与状态展示。首版仍只有终端用户这一类行为者，未把多个行为者的规则合并进同一模块。若以后增加设备管理、团队策略或插件分发等行为者，再按其拆分。

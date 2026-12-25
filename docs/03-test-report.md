@@ -14,7 +14,7 @@
 
     .\.venv\Scripts\python.exe -m pytest -o addopts='' tests -q
 
-结果：**41 passed**（最近一次全量运行，约 4.3 秒）。覆盖：
+结果：**44 passed**（v0.2 最近一次全量运行，约 5.6 秒；v0.1 时为 41 项）。覆盖：
 
 - 稳定前缀、请求范围按短语标点吸附、24 字符无标点阈值、修订导致旧映射失效与 fallback；
 - 最小差异编辑、UTF-16 代理对、80 次退格上限；
@@ -22,7 +22,8 @@
 - 控制器门禁（无麦克风/非可编辑不启动）、部分结果上屏、停止收尾、焦点丢失/用户活动立即冻结、迟到结果忽略、修正接受/拒绝/超时/服务失败降级；
 - Range 下载器的并发分块、校验、取消、阻止坏哈希；用本地 HTTP 服务器测试；
 - OpenAI 兼容本地服务的鉴权头、temperature=0、接受/拒绝路径、健康检查、边界标点补回；
-- 配置往返、损坏 JSON 容错、原子保存。
+- 配置往返、损坏 JSON 容错、原子保存；
+- 自启：后台启动命令、macOS LaunchAgent plist 写入/移除（不调用 launchctl 的单元测试）、Windows 隔离注册表键的写入/读取/删除。
 
 ## 3. 识别性能（X-ASR 480 ms int8）
 
@@ -83,8 +84,23 @@ PyInstaller 6.22.3 的 Windows onedir 构建成功（dist/Yuliu，约 193 MB）�
 
 ## 7. 复现与限制
 
-- 自动化：`pytest`（无需模型，约 4 秒）。
+- 自动化：`pytest`（无需模型，约 6 秒）。
 - CLI 诊断：`python -m yuliu --diagnose`、`--list-devices`；转写/基准：`--transcribe WAV`、`--benchmark WAV [--realtime]`。
 - 上述 E2E/模型测试依赖本机已下载的模型，不在仓库内；WAV 是本地 TTS 生成，不提交到仓库。
 - macOS、不同 Windows 输入法/浏览器、蓝牙延迟、低端 CPU 上的 p95 尚未验证；不要把 Windows 本机的实测值外推为跨平台 SLA。
 - 首次安装/首次载入的耗时因网络、杀毒扫描和磁盘而波动。
+
+## 8. v0.2 增量验证：一键启动、后台与开机自启
+
+- 全量 pytest：**44 passed**。`test_autostart.py` 验证：`--background` 命令形态（含 frozen exe 分支）；macOS LaunchAgent plist 的 `RunAtLoad`/`ProgramArguments` 往返；Windows 在 `HKCU\Software\YuliuTests\...` 隔离键下写入、读回 `--background` 命令、删除（测试后清理）。
+- 真实 Windows 当前用户 Run 键：生产 `get_autostart_manager()` 初始为未启用；临时 `set_enabled(True)` 后读回 `pythonw.exe -m yuliu --background`，随即 `set_enabled(False)` 并确认恢复为未启用（未保留自启项；未实际注销/登录）。
+- 离屏应用烟测（Qt offscreen、禁用托盘/热键、假 autostart 后端、独立 YULIU_HOME）：
+  - 初始 autostart=false、continue_in_background=true，设置页两个复选框状态正确；
+  - 勾选自启并取消“关闭后后台运行”保存 → 假后端调用 `[True]`，配置落盘 `autostart=true, continue_in_background=false`；再取消自启 → 调用 `[True, False]`、配置为 false；
+  - 假后端抛错时回滚：配置/复选框回到 false，notice 显示“其他设置已保存，但开机自启更新失败…”；
+  - 不支持平台调用 `set_autostart_availability(False)` 后复选框禁用且未勾选。
+- 源码一键启动：`cmd /c "set YULIU_LAUNCHER_CONSOLE=1&& Yuliu.cmd --version"` 返回 0.2.0、退出码 0；venv 中存在 pythonw.exe。macOS `.command` 用 Git Bash `bash -n` 语法检查通过（未在 macOS 运行）。
+- Windows onedir（PyInstaller 6.22.3）在 v0.2 代码上重建成功（dist/Yuliu 约 192.7 MB 十进制 / 183.7 MiB）。在 Qt offscreen、禁用热键/托盘、独立 YULIU_HOME 下启动 dist/Yuliu/Yuliu.exe，日志出现 `app_start version=0.2.0`、`task_finished key=start_llm:1 ok=True` 与 `task_finished key=load_asr ok=True`，进程保持存活；之后已清理测试进程。
+- 单文件 `dist/YuliuPortable.exe`（73.6 MB，PyInstaller onefile）同样在 v0.2 上构建成功。在独立 YULIU_HOME、Qt offscreen、禁用热键/托盘下，先以关闭修正的配置启动，约 4.2 秒后日志出现 `app_start version=0.2.0` 与 `load_asr ok=True`；再以开启修正的配置启动，约 4.5 秒后出现 `load_asr ok=True` 与 `start_llm:1 ok=True`。macOS `.app` 的 release workflow 与 spec 仍未在真实 GitHub Actions / Apple Silicon 上运行。
+- 真实 Windows 托盘模式后台启动：用 `.venv\Scripts\pythonw.exe -m yuliu --background`（真实 QPA，不禁用托盘；禁用热键、独立 home、关闭修正），约 2.3 秒后日志出现 `started_hidden_in_background` 与 `task_finished key=load_asr ok=True`，进程存活；关闭窗口后保持后台时只对 warn/error 显示托盘气泡，例行的 info/success 不再打扰。
+- 架构检查：cleararch `--scope full --include deps,cycles,metrics` 达到 standard（0 blocking）；2 个非阻断指标警告 MET-03/MET-05 对应 `src/yuliu/system` 的平台适配层（A=0.08、I=0.00、D=0.92），有意保持低抽象、被上层依赖的薄适配器；5 个语义审查结论已记录在 ADR（arch_record_decision）。

@@ -6,7 +6,8 @@ from yuliu.config import AppConfig, ConfigStore
 def test_config_round_trip_preserves_specific_microphone(tmp_path):
     store = ConfigStore(tmp_path / "config.json")
     cfg = AppConfig(toggle_shortcut="ctrl+shift+f9", hold_key="alt", hold_enabled=False,
-                    microphone=7, correction_enabled=False, external_llm_url="http://127.0.0.1:11434/v1/")
+                    microphone=7, correction_enabled=False, external_llm_url="http://127.0.0.1:11434/v1/",
+                    autostart=True, continue_in_background=False)
     store.save(cfg)
     loaded = store.load()
     assert loaded.microphone == 7
@@ -14,6 +15,8 @@ def test_config_round_trip_preserves_specific_microphone(tmp_path):
     assert loaded.hold_key == "alt" and loaded.hold_enabled is False
     assert loaded.correction_enabled is False
     assert loaded.external_llm_url.endswith("/v1")
+    assert loaded.autostart is True
+    assert loaded.continue_in_background is False
 
 
 def test_config_tolerates_bad_json_and_bad_types(tmp_path):
