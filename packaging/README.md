@@ -33,7 +33,7 @@
 ## GitHub Actions 发布
 
 - `.github/workflows/ci.yml`：Windows 与 macOS 的 Python 3.12 测试。
-- `.github/workflows/release.yml`：手动触发或推送 `v*` 标签时，在 windows-latest / macos-14 上分别构建并上传 `Yuliu-Windows-x64.exe`（Windows 单文件）与 `Yuliu-macOS-arm64.zip`（macOS .app）；标签触发会创建 GitHub Release 并附上这两个产物（softprops/action-gh-release，需 contents: write）。产物未签名，下载 macOS 包后可能需要在 Finder 中右键打开；正式发布请先签名/公证，并附上第三方许可文本包。
+- `.github/workflows/release.yml`：手动触发或推送 `v*` 标签时，在 windows-latest / macos-latest 上分别构建并上传 `Yuliu-Windows-x64.exe`（Windows 单文件）与 `Yuliu-macOS-arm64.zip`（macOS .app）；标签触发会创建 GitHub Release 并附上这两个产物（softprops/action-gh-release，需 contents: write）。产物未签名，下载 macOS 包后可能需要在 Finder 中右键打开；正式发布请先签名/公证，并附上第三方许可文本包。
 - 工作流新增部分尚未在本机真实 GitHub Actions 上运行；本地已验证 Windows onedir 构建/冒烟与 macOS spec 语法。
 
 ## 运行时与数据位置
