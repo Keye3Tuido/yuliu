@@ -6,12 +6,12 @@
 
 [![应用首页](docs/assets/home.png)](docs/assets/home.png)
 
-> **当前版本 v0.3.0 · [GitHub Release](https://github.com/Keye3Tuido/yuliu/releases/tag/v0.3.0)**
-> - 本版已发布 Windows x64 单文件包；macOS 包因 GitHub-hosted runner 排队 15 分钟后分配失败，暂未随 Release 附上。
+> **当前版本 v0.3.1 · [GitHub Release](https://github.com/Keye3Tuido/yuliu/releases/tag/v0.3.1)**
+> - Windows x64：`Yuliu-Windows-x64.exe`。Apple Silicon Mac：`Yuliu-macOS-arm64.zip`，解压后将 `Yuliu.app` 移入“应用程序”。模型需另行下载。
 > - v0.3 新增：语音识别与本地纠错两个独立模型卡片窗口；添加 URL 下载卡片、已下载模型与服务地址切换、所有地址默认值；停止后完整收尾；快捷键冲突检测。
 > - 已包含 v0.2 的 Windows / macOS 一键启动脚本、可配置开机自启、关闭窗口后继续后台运行与双平台发布工作流。
 > - Windows 11：流式识别、Qwen3.5 本地修正、真实 WinUI Notepad 输入与焦点检测已实测（2026-12-25）。
-> - macOS：已实现系统适配、权限流程、运行时下载和打包配置；**还没有 Mac 真机验收**，发布前请按 [macOS 验收清单](docs/04-macos-checklist.md) 执行。
+> - macOS：修复辅助功能授权后的崩溃、重复跳转系统设置和听写启动后误停。公开包仅作临时签名，未经 Apple 公证，系统可能阻止启动。请只给语流授予辅助功能和麦克风权限。
 > - 真实模型、真实 WAV 的离线端到端结果与延迟见 [测试报告](docs/03-test-report.md)。
 
 ## 它解决什么
@@ -48,7 +48,7 @@ macOS（还需 Xcode Command Line Tools；首次录音/控制其他应用时需�
 ### 一键启动（推荐）
 
 - **Windows**：双击仓库根目录的 `Yuliu.cmd`。若 `.venv` 不存在，它会自动创建环境、安装依赖并启动；之后直接一键启动，不弹出控制台。
-- **macOS**：双击 `Yuliu.command`（需要可执行位；从源码运行时会打开终端，首次自动装依赖）。若下载了发布工作流生成的 `Yuliu-macOS-arm64.zip`，解压后直接双击 `Yuliu.app` 更接近普通桌面应用。
+- **macOS**：双击 `Yuliu.command`，首次会构建并打开 `dist/Yuliu.app`。以后可直接双击应用。辅助功能和麦克风只需授权给“语流”（Yuliu），无需授权终端、Python 或编辑器。
 - 想从命令行以后台方式启动：`python -m yuliu --background`；没有系统托盘时会退回显示窗口，避免“启动了但看不见”。
 
 ### 第一次启动
@@ -165,9 +165,9 @@ macOS（还需 Xcode Command Line Tools；首次录音/控制其他应用时需�
     python -m yuliu
     python -m yuliu --background
 
-## 打包后的 Windows 程序（本地验证）
+## Windows 本地构建记录（v0.3.0）
 
-仓库的 [Yuliu.spec](Yuliu.spec) 已用 PyInstaller 6.22.3 重建为 v0.3.0：执行 `pyinstaller --noconfirm --clean Yuliu.spec` 后得到 `dist/Yuliu/Yuliu.exe`（onedir 约 193 MB，输出目录被 .gitignore 忽略）。在 Qt 离屏、禁用热键/托盘的条件下启动该 exe，日志确认 `app_start version=0.2.0`、ASR 与本地 Qwen 修正服务均成功载入。模型不随包提供，仍由应用内首次下载。macOS 的 [.app spec](packaging/yuliu_macos.spec) 与 Info.plist 注意事项见 [packaging/README.md](packaging/README.md)，GitHub Actions 发布工作流见 [.github/workflows/release.yml](.github/workflows/release.yml)；macOS 构建尚未真机验证。
+仓库的 [Yuliu.spec](Yuliu.spec) 已用 PyInstaller 6.22.3 重建为 v0.3.0：执行 `pyinstaller --noconfirm --clean Yuliu.spec` 后得到 `dist/Yuliu/Yuliu.exe`（onedir 约 193 MB，输出目录被 .gitignore 忽略）。在 Qt 离屏、禁用热键/托盘的条件下启动该 exe，日志确认 `app_start version=0.2.0`、ASR 与本地 Qwen 修正服务均成功载入。模型不随包提供，仍由应用内首次下载。macOS 的 [.app spec](packaging/yuliu_macos.spec) 与 Info.plist 注意事项见 [packaging/README.md](packaging/README.md)，GitHub Actions 发布工作流见 [.github/workflows/release.yml](.github/workflows/release.yml)；macOS 的公开构建不使用个人开发证书。
 
 **单文件便携版**：`pyinstaller --noconfirm --clean YuliuPortable.spec` 生成 `dist/YuliuPortable.exe`（73.7 MB，onedir 之外的单文件选择）。本机用 Qt 离屏、禁用热键/托盘的独立账户目录实测：约 4.5 秒后日志出现 `app_start version=0.3.0`，ASR 与本地 Qwen 修正服务均启动成功。双击即可启动；首次仍需在界面中下载模型。
 
@@ -189,10 +189,10 @@ macOS（还需 Xcode Command Line Tools；首次录音/控制其他应用时需�
 - 只在已识别为可编辑的焦点启动；终端、部分 Electron 自定义编辑器、提权窗口、游戏/远程桌面可能被拒绝。直接注入失败会停止并保留已有文字。
 - 没有“撤销整段听写”或转写历史；逐字符上屏会打断目标应用的撤销栈。首次/误识别时需要你手动修正，或等下次会话。
 - 没有自动对话式润色、翻译、自定义词典、自动热插拔恢复。没有 GPU 加速；使用 CPU 推理。
-- macOS 路径未真机验证；Intel Mac 首版只支持外部 LLM 服务，不含自动安装的 llama 运行时。
+- macOS 发布包仅面向 Apple Silicon；已在本机验证离线识别和模拟写入，更多场景见 [macOS 验收清单](docs/04-macos-checklist.md)。
 - 自定义 ASR 目录/压缩包按文件名找 `tokens.txt`、`encoder*.onnx`、`decoder*.onnx`、`joiner*.onnx`；其他格式或服务协议（不是 OpenAI 兼容接口）不在支持范围内。
 - 模型文件不在仓库；初次下载需要网络。模型/运行时第三方许可见 [许可清单](docs/05-licenses.md)。
-- 开机自启默认关闭；Windows 注册表配置已用隔离测试键验证，真实的“注销→重新登录”未在此环境执行；macOS LaunchAgent 与 `.app` 构建尚未真机验证。macOS 源码 `.command` 会打开终端窗口，发布版 `.app` 更接近普通桌面体验。
+- 开机自启默认关闭；Windows 注册表配置已用隔离测试键验证，真实的“注销→重新登录”未在此环境执行；macOS LaunchAgent 仍需登录后验证。macOS 源码 `.command` 会打开终端窗口，发布版 `.app` 更接近普通桌面体验。
 
 ## 上传到 GitHub
 

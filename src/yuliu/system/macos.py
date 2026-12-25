@@ -5,7 +5,7 @@ verification. It deliberately fails closed when Accessibility is unavailable.
 """
 from __future__ import annotations
 
-import subprocess
+import threading
 import time
 from typing import Any
 
@@ -25,6 +25,8 @@ class MacInput:
     def __init__(self) -> None:
         self._as = None
         self._quartz = None
+        self._focus_element: Any = None
+        self._focus_serial = 0
 
     def _load(self) -> bool:
         if self._as is not None:
@@ -43,26 +45,19 @@ class MacInput:
         if not self._load():
             return False, _missing_reason(ImportError())
         try:
-            if bool(self._as.AXIsProcessTrusted()):
+            if self._as.AXIsProcessTrusted():
                 return True, ""
         except Exception:
-            pass
-        return False, "需要在“系统设置 → 隐私与安全性 → 辅助功能”中授权语流"
+            return False, "无法读取辅助功能状态，请退出并重新打开语流后再检查。"
+        return False, ("macOS 尚未授权当前版本。请在“隐私与安全性 → 辅助功能”中开启语流。"
+                       "若已开启仍无效，请退出语流，移除旧条目，重新添加当前的 Yuliu.app。")
 
     def prompt_permissions(self) -> None:
-        if self._load():
-            try:
-                self._as.AXIsProcessTrustedWithOptions({"AXTrustedCheckOptionPrompt": True})
-            except Exception:
-                pass
-        try:
-            subprocess.Popen(
-                ["open", "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-        except Exception:
-            pass
+        # macOS owns the asynchronous prompt. Never open Settings behind it,
+        # even if the call returns False (the result describes current trust).
+        if not self._load():
+            raise RuntimeError(_missing_reason(ImportError()))
+        self._as.AXIsProcessTrustedWithOptions({self._as.kAXTrustedCheckOptionPrompt: True})
 
     # -- AX helpers ------------------------------------------------------
     @staticmethod
@@ -159,10 +154,12 @@ class MacInput:
                 settable = None
             if settable is False and role in {"AXTextField", "AXComboBox"}:
                 return CaretInfo(False, control=str(role), reason="当前输入框可能为只读")
-            try:
-                token = f"{id(element)}:{role}:{subrole}"
-            except Exception:
-                token = ""
+            # PyObjC may wrap the same AXUIElementRef in a different Python
+            # object on every poll. Compare native controls, not proxy addresses.
+            if self._focus_element is None or not as_mod.CFEqual(self._focus_element, element):
+                self._focus_element = element
+                self._focus_serial += 1
+            token = f"{self._focus_serial}:{role}:{subrole}"
             box = self._caret_box(as_mod, element)
             if box is None:
                 # Best-effort visual anchor if bounds are unavailable.
@@ -217,3 +214,59 @@ class MacInput:
                 time.sleep(0.016)
         except Exception as exc:
             raise InputError(f"无法合成退格输入：{type(exc).__name__}") from exc
+
+
+class MacHotkeys:
+    """Observe other apps on the AppKit main loop; never query Carbon on a worker."""
+
+    def __init__(self, press, release, click, error):
+        self.error = error
+        self.press, self.release, self.click = press, release, click
+        self.monitor = None
+
+    def start(self):
+        if threading.current_thread() is not threading.main_thread():
+            raise RuntimeError("macOS 全局快捷键必须在主线程注册")
+        import AppKit as ns
+
+        self.ns = ns
+        self.modifiers = {
+            "cmd": ns.NSEventModifierFlagCommand, "ctrl": ns.NSEventModifierFlagControl,
+            "shift": ns.NSEventModifierFlagShift, "alt": ns.NSEventModifierFlagOption,
+            "caps_lock": ns.NSEventModifierFlagCapsLock,
+        }
+        self.mouse_mask = (ns.NSEventMaskLeftMouseDown | ns.NSEventMaskRightMouseDown
+                           | ns.NSEventMaskOtherMouseDown)
+        mask = ns.NSEventMaskKeyDown | ns.NSEventMaskKeyUp | ns.NSEventMaskFlagsChanged | self.mouse_mask
+        self.monitor = ns.NSEvent.addGlobalMonitorForEventsMatchingMask_handler_(mask, self._event)
+        if self.monitor is None:
+            raise RuntimeError("未能注册 macOS 全局事件监听")
+
+    def stop(self):
+        if self.monitor is not None:
+            self.ns.NSEvent.removeMonitor_(self.monitor)
+            self.monitor = None
+
+    def _event(self, event):
+        # Do not propagate a Python exception across the Objective-C callback.
+        try:
+            self._dispatch(event)
+        except Exception as exc:
+            self.error(f"无法处理系统快捷键：{type(exc).__name__}")
+
+    def _dispatch(self, event):
+        kind = event.type()
+        if self.mouse_mask & (1 << kind):
+            self.click(0, 0, None, True)
+            return
+        flags = event.modifierFlags()
+        for token, mask in self.modifiers.items():
+            (self.press if flags & mask else self.release)(token)
+        if kind == self.ns.NSEventTypeFlagsChanged:
+            return
+        text = event.charactersIgnoringModifiers() or ""
+        token = {49: "space", 36: "enter", 76: "enter", 48: "tab", 53: "esc"}.get(event.keyCode())
+        if not token and len(text) == 1 and 0xF704 <= ord(text) <= 0xF71B:
+            token = f"f{ord(text) - 0xF703}"
+        action = self.press if kind == self.ns.NSEventTypeKeyDown else self.release
+        action(token or text.lower() or "other")

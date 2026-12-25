@@ -14,7 +14,8 @@ def test_default_and_overlapping_shortcuts_are_detected():
     assert find_hotkey_conflict("ctrl+alt+space", "alt", hold_enabled=False,
                                 probe_os_registration=False) is None
     assert "正常键盘" in find_hotkey_conflict("a", "f8", probe_os_registration=False)
-    assert "系统保留" in find_hotkey_conflict("alt+tab", "f8", probe_os_registration=False)
+    reserved = "alt+tab" if sys.platform == "win32" else "cmd+tab"
+    assert "系统保留" in find_hotkey_conflict(reserved, "f8", probe_os_registration=False)
 
 
 def test_macos_default_avoids_finder_search_shortcut(monkeypatch):

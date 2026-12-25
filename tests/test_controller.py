@@ -1,6 +1,9 @@
+import os
 import queue
+import sys
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 from PySide6.QtCore import QCoreApplication
@@ -9,6 +12,7 @@ from yuliu.asr import AsrEvent
 from yuliu.config import AppConfig
 from yuliu.controller import DictationController, FINALIZING, IDLE, LISTENING
 from yuliu.system.base import CaretInfo
+from yuliu.system.macos import MacInput
 from yuliu.transcript import CorrectionOutcome
 
 app = QCoreApplication.instance() or QCoreApplication([])
@@ -118,6 +122,91 @@ def wait_until(predicate, timeout=2.0):
 def start(controller):
     assert controller._try_start("toggle")
     assert controller.state == LISTENING
+
+
+@pytest.fixture
+def mac_focus(env, monkeypatch):
+    """AX returns a fresh bridge object per read, even for one text field."""
+    _, fake, *_ = env
+    adapter = MacInput()
+    field = SimpleNamespace(adapter=adapter, identity=1, subrole=None, enabled=True, writable=True, x=40)
+    wrappers = []
+
+    def focused(_api):
+        # Retain the proxies to make Python address reuse impossible.
+        proxy = SimpleNamespace(identity=field.identity)
+        wrappers.append(proxy)
+        return proxy if field.identity is not None else None
+
+    adapter._as = SimpleNamespace(
+        CFEqual=lambda a, b: a.identity == b.identity,
+        AXUIElementIsAttributeSettable=lambda *_: (0, field.writable),
+    )
+    monkeypatch.setattr(adapter, "permissions_ok", lambda: (True, ""))
+    monkeypatch.setattr(adapter, "_focused_element", focused)
+    monkeypatch.setattr(adapter, "_attr", lambda api, obj, key: {
+        "AXRole": "AXTextField", "AXSubrole": field.subrole, "AXEnabled": field.enabled,
+    }.get(key))
+    monkeypatch.setattr(adapter, "_caret_box", lambda *_: (field.x, 50, 20))
+    monkeypatch.setattr(fake, "get_caret", adapter.get_caret)
+    monkeypatch.setattr(fake, "still_same", adapter.still_same)
+    return field
+
+
+@pytest.mark.parametrize("activation", ["hold", "toggle"])
+def test_mac_same_field_survives_first_tick_refresh_and_write(env, mac_focus, activation):
+    controller, inp, *_ = env
+    assert controller._try_start(activation)
+    for i in range(12):
+        mac_focus.x += 1  # advancing the caret must not change the target
+        controller._on_tick()
+        assert controller.state == LISTENING
+    controller._on_asr_update(controller._generation, "测试", False)
+    assert inp.text == "测试"
+    assert controller._refresh_target()
+
+
+@pytest.mark.parametrize("attribute, value", [
+    ("identity", 2), ("identity", None), ("subrole", "AXSecureTextField"),
+    ("enabled", False), ("writable", False),
+])
+def test_mac_unsafe_focus_stops_before_insertion(env, mac_focus, attribute, value):
+    controller, inp, *_ = env
+    start(controller)
+    setattr(mac_focus, attribute, value)
+    controller._on_asr_update(controller._generation, "不能写入", False)
+    assert controller.state == IDLE
+    assert inp.text == ""
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="requires native AX objects")
+def test_mac_native_wrapper_identity(env, mac_focus, monkeypatch):
+    import ApplicationServices as ax
+
+    # Create references to this test process only. No desktop or input access.
+    controller = env[0]
+    adapter = mac_focus.adapter
+    wrappers = [ax.AXUIElementCreateApplication(os.getpid()) for _ in range(20)]
+    elements = iter([*wrappers, ax.AXUIElementCreateSystemWide()])
+    monkeypatch.setattr(adapter, "_focused_element", lambda _: next(elements))
+    monkeypatch.setattr(adapter._as, "CFEqual", ax.CFEqual)
+    start(controller)
+    for _ in wrappers[1:]:
+        assert controller._refresh_target()
+    assert not controller._refresh_target()
+    assert controller.state == IDLE
+
+
+def test_mac_identity_error_stops_without_writing(env, mac_focus, monkeypatch):
+    controller, inp, *_ = env
+    start(controller)
+
+    def unavailable(*_args):
+        raise RuntimeError("AX comparison unavailable")
+
+    monkeypatch.setattr(mac_focus.adapter._as, "CFEqual", unavailable)
+    controller._on_asr_update(controller._generation, "不写入", False)
+    assert controller.state == IDLE and not inp.text
 
 
 def test_start_types_partials_and_stop_finalizes(env):

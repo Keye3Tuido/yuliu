@@ -1,9 +1,9 @@
 # -*- mode: python ; coding: utf-8 -*-
 """macOS .app bundle spec for Yuliu.
 
-This path is implemented and exercised by the GitHub Actions macOS job; it has
-not yet been validated on a local Apple Silicon machine. See docs/04-macos-checklist.md.
+Local and CI builds share this spec. See docs/04-macos-checklist.md.
 """
+import os
 import sys
 from pathlib import Path
 from PyInstaller.utils.hooks import collect_all, collect_submodules
@@ -53,7 +53,7 @@ exe = EXE(
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,
-    codesign_identity=None,
+    codesign_identity=os.environ.get("YULIU_CODESIGN_IDENTITY") or None,
     entitlements_file=None,
 )
 coll = COLLECT(
@@ -72,9 +72,9 @@ app = BUNDLE(
     bundle_identifier="io.yuliu.app",
     info_plist={
         "CFBundleDisplayName": "语流",
-        "CFBundleName": "Yuliu",
-        "CFBundleShortVersionString": "0.3.0",
-        "CFBundleVersion": "0.3.0",
+        "CFBundleName": "语流",
+        "CFBundleShortVersionString": "0.3.1",
+        "CFBundleVersion": "0.3.1",
         "NSHighResolutionCapable": True,
         "LSMinimumSystemVersion": "13.0",
         "LSUIElement": True,

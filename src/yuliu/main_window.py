@@ -1,6 +1,7 @@
 """Main window: a calm home, model manager and settings in three pages."""
 from __future__ import annotations
 
+import sys
 from dataclasses import replace
 from pathlib import Path
 
@@ -63,6 +64,7 @@ class MainWindow(QMainWindow):
     llm_action_requested = Signal()
     settings_saved = Signal(object)
     permissions_requested = Signal()
+    permissions_rechecked = Signal()
     devices_refresh_requested = Signal()
     hidden_to_tray = Signal()
     close_to_quit = Signal()
@@ -450,11 +452,17 @@ class MainWindow(QMainWindow):
         row = _hbox(spacing=12)
         self.perm_summary = _label("正在检查系统权限…", "muted", wrap=True)
         row.addWidget(self.perm_summary, 1)
-        self.perm_button = QPushButton("授权并重新检查")
+        self.perm_button = QPushButton("请求授权" if sys.platform == "darwin" else "授权并重新检查")
         self.perm_button.setObjectName("secondaryButton")
         self.perm_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.perm_button.clicked.connect(self.permissions_requested.emit)
         row.addWidget(self.perm_button)
+        self.check_perm_button = QPushButton("重新检查")
+        self.check_perm_button.setObjectName("secondaryButton")
+        self.check_perm_button.setToolTip("只检查当前权限，不发起授权或打开系统设置")
+        self.check_perm_button.clicked.connect(self.permissions_rechecked.emit)
+        self.check_perm_button.setVisible(sys.platform == "darwin")
+        row.addWidget(self.check_perm_button)
         perm_box.addLayout(row)
         box.addWidget(perm_card)
 
@@ -680,16 +688,15 @@ class MainWindow(QMainWindow):
             else:
                 self.home_mic_label.setStyleSheet("")
 
-    def set_permission_status(self, ok: bool, message: str) -> None:
+    def set_permission_status(self, ok: bool, message: str, *, can_request: bool = True) -> None:
         if ok:
             self.perm_summary.setText("权限正常：可以读取输入焦点并监听全局快捷键。")
             self.perm_button.hide()
             self.home_perm_hint.hide()
         else:
             self.perm_summary.setText(message or "需要辅助功能权限才能读取输入焦点并监听快捷键。")
-            self.perm_button.setText("授权并重新检查")
-            self.perm_button.show()
-            self.home_perm_hint.setText("需要系统辅助功能权限。请到“设置”页点击“授权并重新检查”。")
+            self.perm_button.setVisible(can_request)
+            self.home_perm_hint.setText("请到语流的“设置”页查看输入权限，已授权可直接点击“重新检查”。")
             self.home_perm_hint.show()
 
     def set_asr_status(self, status: str, message: str) -> None:

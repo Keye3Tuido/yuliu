@@ -10,7 +10,7 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QTimer, Signal, Slot
+from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
@@ -165,6 +165,9 @@ class YuliuApp(QObject):
         self.window.llm_action_requested.connect(self._on_llm_action)
         self.window.settings_saved.connect(self._on_settings_saved)
         self.window.permissions_requested.connect(self._on_permissions_requested)
+        self.window.permissions_rechecked.connect(self._on_permissions_check)
+        if sys.platform == "darwin":
+            self.qt_app.applicationStateChanged.connect(self._on_app_state_changed)
         self.window.devices_refresh_requested.connect(lambda: self._refresh_devices(notify=True))
         self.window.hidden_to_tray.connect(self._on_hidden_to_tray)
         self.window.close_to_quit.connect(self.quit_app)
@@ -317,37 +320,70 @@ class YuliuApp(QObject):
             else:
                 self.window.show_notice("没有检测到可用的输入设备。请连接麦克风后点击“刷新设备”。", "warn")
 
-    def _refresh_permissions(self) -> None:
+    @staticmethod
+    def _is_mac_source_run() -> bool:
+        # A Python launched by Terminal can inherit its AX trust. Never use
+        # that as evidence that the separately bundled app has permission.
+        return sys.platform == "darwin" and not getattr(sys, "frozen", False)
+
+    def _refresh_permissions(self) -> bool:
+        self._can_request_permissions = False
         try:
-            ok, message = self._input.permissions_ok()
+            if YuliuApp._is_mac_source_run():
+                ok, message = False, "请双击 Yuliu.command，以独立的语流应用启动。请勿授权终端。"
+            else:
+                ok, message = self._input.permissions_ok()
+                self._can_request_permissions = not ok
         except Exception:
             ok, message = False, "无法检查系统权限"
-        self.window.set_permission_status(ok, message)
+        if not ok and self._hotkeys_started:
+            self._hotkeys.stop()
+            self._hotkeys_started = False
         if ok and not self._hotkeys_started and not self._hotkeys_disabled:
-            self._hotkeys.start()
-            self._hotkeys_started = True
+            self._hotkeys_started = self._hotkeys.start()
+            if not self._hotkeys_started:
+                ok, message = False, "辅助功能已授权，但全局快捷键启动失败。请点击“重新检查”重试。"
+        if not self._can_request_permissions:
+            self._perm_timer.stop()
+        self.window.set_permission_status(ok, message, can_request=self._can_request_permissions)
+        return ok
+
+    def _on_app_state_changed(self, state) -> None:
+        # A tray app may return from Settings after the timer expired.
+        if state == Qt.ApplicationState.ApplicationActive and not self._quitting:
+            self._refresh_permissions()
+
+    def _on_permissions_check(self) -> None:
+        if self._refresh_permissions():
+            self.window.show_notice("权限和快捷键检查通过。", "success")
+        else:
+            self.window.show_notice("检查未通过，请查看设置页的权限说明。", "warn")
 
     def _on_permissions_requested(self) -> None:
-        ok, _message = self._input.permissions_ok()
-        if ok:
-            self._refresh_permissions()
+        if YuliuApp._is_mac_source_run():
+            self.window.show_notice("请退出源码进程，双击 Yuliu.command 启动独立的语流应用后再授权。请勿授权终端。", "warn")
+            return
+        if self._refresh_permissions():
             self.window.show_notice("权限状态正常。", "success")
             return
-        self._input.prompt_permissions()
-        self.window.show_notice("已打开系统权限设置。授权后返回语流，会自动重新检查。", "info")
+        if not self._can_request_permissions:
+            return
+        try:
+            self._input.prompt_permissions()
+        except Exception:
+            self.window.show_notice("系统授权请求失败。请手动在辅助功能中添加当前的语流应用。", "warn")
+            return
+        self.window.show_notice("请在 macOS 提示中自行选择。若没有弹窗，请手动进入系统设置 → 隐私与安全性 → 辅助功能。", "info")
         self._perm_polls = 0
         self._perm_timer.start()
 
     def _poll_permissions(self) -> None:
         self._perm_polls += 1
-        ok, _message = self._input.permissions_ok()
-        if ok:
-            self._perm_timer.stop()
-            self._refresh_permissions()
+        if self._refresh_permissions():
             self.window.show_notice("辅助功能权限已就绪。", "success")
-        elif self._perm_polls >= 60:
+        elif self._can_request_permissions and self._perm_polls >= 60:
             self._perm_timer.stop()
-            self.window.show_notice("还没有获得辅助功能权限。完成授权后请再次点击“授权并重新检查”。", "warn")
+            self.window.show_notice("自动检查已暂停。授权后请返回语流，或点击“重新检查”。", "info")
 
     # -- ASR model lifecycle --------------------------------------------
     def _asr_local_dir(self) -> Path | None:

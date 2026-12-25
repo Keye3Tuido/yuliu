@@ -1,4 +1,4 @@
-"""Global toggle and hold-to-talk bindings (pynput, non-blocking listeners)."""
+"""Global toggle and hold-to-talk bindings (AppKit on macOS, pynput elsewhere)."""
 from __future__ import annotations
 
 import sys
@@ -240,14 +240,26 @@ class HotkeyManager(QObject):
         if pressed and self._session_active:
             self.user_activity.emit()
 
-    def start(self) -> None:
+    def start(self) -> bool:
         if self._running:
-            return
+            return True
+        if sys.platform == "darwin":
+            # pynput initializes Carbon input sources on a worker, which traps
+            # rather than raising a Python exception on recent macOS releases.
+            try:
+                from .system.macos import MacHotkeys
+                listener = MacHotkeys(self._handle_press, self._handle_release, self._on_click, self.error.emit)
+                listener.start()
+                self._keyboard_listener = listener
+                self._running = True
+            except Exception as exc:
+                self.error.emit(f"无法启动 macOS 全局快捷键：{exc}")
+            return self._running
         try:
             from pynput import keyboard, mouse
         except Exception as exc:
             self.error.emit(f"无法加载全局键盘监听：{exc}")
-            return
+            return False
         try:
             self._keyboard_listener = keyboard.Listener(on_press=self._on_press, on_release=self._on_release)
             self._keyboard_listener.daemon = True
@@ -258,7 +270,8 @@ class HotkeyManager(QObject):
             self._running = True
         except Exception as exc:
             self.error.emit(f"无法启动全局快捷键：{type(exc).__name__}")
-            self._running = False
+            self.stop()
+        return self._running
 
     def stop(self) -> None:
         self._running = False
@@ -271,3 +284,4 @@ class HotkeyManager(QObject):
         self._keyboard_listener = None
         self._mouse_listener = None
         self._pressed.clear()
+        self._hold_down = self._toggle_latched = False

@@ -101,8 +101,11 @@ def _short_reason(reason: str) -> str:
 
 class FloatingOverlay(QWidget):
     def __init__(self, controller):
+        # Unlike a tool window, a tooltip can be shown over another app
+        # without becoming the active window when dictation starts.
+        panel_type = Qt.WindowType.ToolTip if sys.platform == "darwin" else Qt.WindowType.Tool
         flags = (
-            Qt.WindowType.Tool
+            panel_type
             | Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint
             | Qt.WindowType.WindowTransparentForInput
@@ -187,10 +190,13 @@ class FloatingOverlay(QWidget):
         self._position()
         if not self.isVisible():
             self.show()
-        try:
-            self.raise_()
-        except Exception:
-            pass
+        # On macOS the topmost, non-activating panel is already above the
+        # target. Do not reorder it on every caret refresh.
+        if sys.platform != "darwin":
+            try:
+                self.raise_()
+            except Exception:
+                pass
         if not self._timer.isActive():
             self._timer.start()
         self.update()
