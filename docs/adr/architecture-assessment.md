@@ -373,7 +373,10 @@ change rate per component (boundaries belong between different rates)
 
 ```json
 {
-  "commits_per_component": {},
+  "commits_per_component": {
+    "packaging": 1,
+    "src-yuliu": 1
+  },
   "window_days": 90
 }
 ```
