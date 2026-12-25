@@ -52,7 +52,7 @@ def render_overlay_sheet(out: Path) -> None:
     states = [
         ("listening", "正在聆听 · 声波随麦克风电平跳动", 1.2, 0.62, ""),
         ("finalizing", "正在收尾 · 最后文字与本地修正", 2.3, 0.2, ""),
-        ("rejected", "当前不在可编辑输入框 · 2 秒提示", 0.0, 0.0, "当前不在可编辑输入框"),
+        ("rejected", "当前不在输入框内 · 2 秒提示", 0.0, 0.0, "当前不在输入框内"),
         ("idle", "待命 · 下一次听写前隐藏", 0.9, 0.0, ""),
     ]
     sheet = QImage(1550, 930, QImage.Format.Format_ARGB32_Premultiplied)
@@ -66,7 +66,7 @@ def render_overlay_sheet(out: Path) -> None:
     painter.drawText(70, 100, "光标旁的悬浮状态 Logo")
     sub = QFont("Microsoft YaHei UI"); sub.setPixelSize(26)
     painter.setFont(sub); painter.setPen(QColor("#98A9C4"))
-    painter.drawText(70, 150, "点击穿透 · 不抢焦点 · 状态由真实控制器驱动；截图使用静态帧")
+    painter.drawText(70, 150, f"迷你胶囊 {WIDTH} × {HEIGHT} 逻辑像素 · 点击穿透 · 不抢焦点 · 静态帧")
     for idx, (state, caption, phase, level, notice) in enumerate(states):
         col = idx % 2; row = idx // 2
         x = 72 + col * 750; y = 230 + row * 300

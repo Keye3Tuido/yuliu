@@ -144,3 +144,11 @@ PyInstaller 6.22.3 的 Windows onedir 构建成功（dist/Yuliu，约 193 MB）�
 
 - 提示修改后全量 pytest 仍为 **44 passed**。
 - 大候选的下载只放在忽略的 `.test-home` 用于评测，没有加入安装清单或仓库；[许可清单](05-licenses.md) 中的默认组件许可不变。模型复评不改变默认模型体积（ASR 约 161 MiB + LLM 553 MiB）。
+
+## 10. 悬浮胶囊迷你化（2026-12-26）
+
+- 几何：窗口固定尺寸 **236×56 → 164×38 逻辑像素**（面积约 47%，减少约 53%）；Orb 半径 17→11，圆心 x 30→22，字号 14→12 px，圆角 24→19，星芒基准半径 3.0→2.2；文字区域改为 x=41 到 w−10。悬停定位偏移、33 ms 动画定时器、显示/淡出规则保持不变。
+- 拒绝提示缩短为最多 8 个汉字（如“当前不在输入框内”“密码框不支持听写”“无法读取输入焦点”，兜底截断为 8 字 + 省略号），同时对 rejected 文字使用 `QFontMetrics.elidedText` 做绘制前截断保护。
+- 离屏验证（Qt offscreen，不显示窗口、不抢前台）：真实控件尺寸读取为 164×38；`WindowTransparentForInput`、`WindowDoesNotAcceptFocus`、`WA_ShowWithoutActivating`、`WA_TransparentForMouseEvents` 仍全部为真；样式字体下各状态文字和短错误提示的实测宽度为 24–96 px，均不超过可用宽度 113 px；`grab()` 得到 164×38 位图。
+- `scripts/render_screenshots.py` 在离屏环境重新生成 5 张文档截图（home、home-listening、models、settings、overlay-states），`overlay-states.png` 已人工检查：四个状态完整、无文字截断；图片按放大展示，图头标注真实迷你尺寸。
+- 既有 44 项 pytest 通过；没有新增依赖，也没有更改点击穿透、不抢焦点或定位规则。

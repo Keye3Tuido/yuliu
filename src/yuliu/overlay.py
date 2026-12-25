@@ -12,8 +12,12 @@ from PySide6.QtWidgets import QWidget
 
 from .visuals import paint_orb
 
-WIDTH = 236
-HEIGHT = 56
+WIDTH = 164
+HEIGHT = 38
+ORB_CENTER_X = 22.0
+ORB_RADIUS = 11.0
+TEXT_LEFT = 41.0
+TEXT_RIGHT_PAD = 10.0
 
 
 def _win_monitor_rect(x: int, y: int) -> tuple[int, int, int, int] | None:
@@ -86,13 +90,13 @@ def physical_to_qt(x: int, y: int, height: int) -> tuple[int, int, int]:
 def _short_reason(reason: str) -> str:
     reason = (reason or "").strip()
     if "密码" in reason or "安全" in reason:
-        return "密码输入框不支持听写"
+        return "密码框不支持听写"
     if "可编辑" in reason or "输入框" in reason or "焦点" in reason:
-        return "当前不在可编辑输入框"
+        return "当前不在输入框内"
     if "无法读取" in reason or "权限" in reason:
         return "无法读取输入焦点"
     reason = reason.split("（")[0].strip()
-    return (reason[:14] + "…") if len(reason) > 15 else (reason or "未开始听写")
+    return (reason[:8] + "…") if len(reason) > 9 else (reason or "未开始听写")
 
 
 class FloatingOverlay(QWidget):
@@ -243,7 +247,7 @@ class FloatingOverlay(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         w, h = self.width(), self.height()
         path = QPainterPath()
-        path.addRoundedRect(QRectF(1.0, 1.0, w - 2.0, h - 2.0), 24.0, 24.0)
+        path.addRoundedRect(QRectF(1.0, 1.0, w - 2.0, h - 2.0), h / 2.0, h / 2.0)
         gradient = QLinearGradient(0, 0, w, h)
         if self._state == "rejected":
             gradient.setColorAt(0.0, QColor(37, 24, 28, 244))
@@ -270,11 +274,11 @@ class FloatingOverlay(QWidget):
         p.drawPath(path)
 
         mode = self._state if self._state in ("listening", "finalizing", "rejected") else "ready"
-        paint_orb(p, 30.0, h / 2.0, 17.0, self._phase, self._level, mode)
+        paint_orb(p, ORB_CENTER_X, h / 2.0, ORB_RADIUS, self._phase, self._level, mode)
 
         font = QFont()
         font.setFamilies(["Microsoft YaHei UI", "PingFang SC", "Segoe UI"])
-        font.setPixelSize(14)
+        font.setPixelSize(12)
         font.setBold(True)
         p.setFont(font)
         if self._state == "listening":
@@ -286,14 +290,20 @@ class FloatingOverlay(QWidget):
         else:
             text, color = "语流", QColor("#DBE8FA")
         p.setPen(color)
-        p.drawText(QRectF(56.0, 0.0, w - 72.0, h), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, text)
+        if self._state == "rejected":
+            # Unexpected long reasons must not paint outside the mini capsule.
+            text = p.fontMetrics().elidedText(
+                text, Qt.TextElideMode.ElideRight, int(w - TEXT_LEFT - TEXT_RIGHT_PAD))
+        p.drawText(
+            QRectF(TEXT_LEFT, 0.0, w - TEXT_LEFT - TEXT_RIGHT_PAD, h),
+            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, text)
 
         # A small sparkle acknowledges an accepted model correction without
         # changing the listening state or stealing attention.
         if self._sparkle_until > time.monotonic() and self._state == "listening":
             remaining = max(0.0, (self._sparkle_until - time.monotonic()) / 0.45)
-            r = 3.0 + (1.0 - remaining) * 2.4
-            cx, cy = w - 19.0, 14.0
+            r = 2.2 + (1.0 - remaining) * 1.6
+            cx, cy = w - 15.0, 10.5
             star = QPainterPath()
             for i in range(8):
                 radius = r if i % 2 == 0 else r * 0.35
