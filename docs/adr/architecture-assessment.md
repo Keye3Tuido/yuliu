@@ -375,7 +375,7 @@ change rate per component (boundaries belong between different rates)
 {
   "commits_per_component": {
     "packaging": 1,
-    "src-yuliu": 1
+    "src-yuliu": 2
   },
   "window_days": 90
 }
