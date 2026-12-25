@@ -30,7 +30,7 @@
 - [ ] 通过“模型与修正”下载 ASR（约 161 MB）、本地修正模型（约 553 MB）和 Apple Silicon 运行时（约 17.1 MB）；验证 SHA-256 成功。
 - [ ] 下载完成并重启且断网后：识别、修正、设置和重启都可用，无网络请求。
 - [ ] llama-server 只监听 127.0.0.1；未带 API key 的请求被拒绝；关闭应用后无残留 llama-server。
-- [ ] 外部本地服务地址（例如 Ollama 的 /v1）可用；关闭“启用本地 AI 修正”后快路径仍正常。
+- [ ] 修正服务地址（例如 Ollama 的 /v1）与识别服务地址（OpenAI 兼容）可用；关闭“启用本地 AI 修正”后快路径仍正常。
 - [ ] 低端内存压力（8 GB）下首次加载与服务启动无崩溃；必要时记录可接受的延迟。
 
 ## 5. 一键启动、后台与自启（v0.2）
@@ -55,5 +55,5 @@
 
 - 焦点读取使用 ApplicationServices AXUIElement；写入使用 pynput macOS Controller（CGEventKeyboardSetUnicodeString）。
 - caret 位置依赖 AXSelectedTextRange + AXBoundsForRange；取不到时会回退到控件位置/鼠标，应记录哪些应用命中哪一级回退。
-- Intel Mac 没有自动下载的 llama 运行时配置，只支持外部本地服务；若需要自动安装，补 Intel 资源并测试。
+- Intel Mac 没有自动下载的 llama 运行时配置，只支持外部服务；若需要自动安装，补 Intel 资源并测试。
 - 自动运行时的 tar.gz 解压后含单一 llama-b13710 顶层目录，`extract_runtime_archive()` 会搬平并设置可执行位，这里仅在 Windows 上做了解压路径单元推理，未在 mac 执行。

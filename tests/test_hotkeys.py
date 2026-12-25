@@ -62,3 +62,16 @@ def test_injected_events_are_suppressed():
     mgr._handle_press("ctrl"); mgr._handle_press("alt"); mgr._handle_press("space")
     mgr.end_injection()
     assert toggles == [] and user == []
+
+
+def test_capture_mode_ignores_global_hotkeys_and_resets_pressed_state():
+    mgr = HotkeyManager("ctrl+alt+space", "f8", True)
+    toggles=[]
+    mgr.toggle.connect(lambda: toggles.append(1))
+    mgr._handle_press("ctrl")
+    mgr.set_capture_mode(True)
+    mgr._handle_press("alt"); mgr._handle_press("space")
+    assert toggles == []
+    mgr.set_capture_mode(False)
+    mgr._handle_press("ctrl"); mgr._handle_press("alt"); mgr._handle_press("space")
+    assert toggles == [1]

@@ -36,15 +36,32 @@ class AsrPaths:
     joiner: Path
 
 
-def resolve_asr_paths(models_root: Path) -> AsrPaths:
-    base = ASR_MODEL.files[0].path
-    directory = Path(models_root) / Path(base).parent
+def _find_model_file(directory: Path, preferred: tuple[str, ...], pattern: str) -> Path:
+    for name in preferred:
+        candidate = directory / name
+        if candidate.is_file():
+            return candidate
+    matches = sorted(directory.glob(pattern))
+    if matches:
+        return matches[0]
+    return directory / preferred[0]
+
+
+def resolve_asr_paths(models_root: Path, model_dir: Path | None = None) -> AsrPaths:
+    """Use the installed default, or a user-selected sherpa-onnx model directory."""
+    if model_dir is not None:
+        directory = Path(model_dir).expanduser().resolve()
+    else:
+        base = ASR_MODEL.files[0].path
+        directory = Path(models_root) / Path(base).parent
+    if not directory.is_dir():
+        raise AsrUnavailable(f"识别模型目录不存在：{directory}")
     paths = AsrPaths(
         directory=directory,
-        tokens=directory / "tokens.txt",
-        encoder=directory / "encoder.int8.onnx",
-        decoder=directory / "decoder.onnx",
-        joiner=directory / "joiner.int8.onnx",
+        tokens=_find_model_file(directory, ("tokens.txt",), "tokens*.txt"),
+        encoder=_find_model_file(directory, ("encoder.int8.onnx", "encoder.onnx"), "encoder*.onnx"),
+        decoder=_find_model_file(directory, ("decoder.onnx", "decoder.int8.onnx"), "decoder*.onnx"),
+        joiner=_find_model_file(directory, ("joiner.int8.onnx", "joiner.onnx"), "joiner*.onnx"),
     )
     for path in (paths.tokens, paths.encoder, paths.decoder, paths.joiner):
         if not path.is_file():
@@ -76,9 +93,10 @@ def read_wav_16k(path: str | Path) -> np.ndarray:
 class StreamingAsr:
     """Owns the loaded recognizer; each session gets an independent worker."""
 
-    def __init__(self, models_root: Path, *, num_threads: int = 2):
+    def __init__(self, models_root: Path, *, num_threads: int = 2, model_dir: Path | None = None):
         self.models_root = Path(models_root)
         self.num_threads = max(1, num_threads)
+        self.model_dir = Path(model_dir).expanduser().resolve() if model_dir is not None else None
         self.paths: AsrPaths | None = None
         self.recognizer = None
         self.load_seconds = 0.0
@@ -91,7 +109,7 @@ class StreamingAsr:
         if self.recognizer is not None:
             return
         started = time.perf_counter()
-        self.paths = resolve_asr_paths(self.models_root)
+        self.paths = resolve_asr_paths(self.models_root, self.model_dir)
         try:
             import sherpa_onnx
         except Exception as exc:

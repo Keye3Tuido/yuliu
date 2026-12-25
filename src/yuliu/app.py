@@ -30,13 +30,26 @@ from .local_llm import (
     runtime_spec,
 )
 from .main_window import MainWindow
-from .models import ASR_MODEL, LLM_MODEL, ModelInstaller, human_bytes, is_file_ready
+from .model_sources import (
+    custom_asr_destination,
+    custom_llm_destination,
+    download_custom_asr,
+    download_custom_llm,
+    is_default_asr_url,
+    is_default_llm_url,
+    remote_size,
+)
+from .models import (
+    ASR_MODEL, LLM_MODEL, ModelInstaller, default_asr_download_url,
+    default_llm_download_url, human_bytes, is_file_ready,
+)
 from .overlay import FloatingOverlay
 from .paths import AppPaths
 from .system import get_system_input
 from .theme import apply_theme
 from .visuals import make_icon
 from .asr import StreamingAsr
+from .asr_service import ServiceAsr
 
 logger = logging.getLogger("yuliu")
 
@@ -149,6 +162,7 @@ class YuliuApp(QObject):
         self.window.devices_refresh_requested.connect(lambda: self._refresh_devices(notify=True))
         self.window.hidden_to_tray.connect(self._on_hidden_to_tray)
         self.window.close_to_quit.connect(self.quit_app)
+        self.window.shortcut_capture_changed.connect(self._hotkeys.set_capture_mode)
         self.tasks.progress.connect(self._on_task_progress)
         self.tasks.done.connect(self._on_task_done)
         self.controller.notice.connect(self._on_notice)
@@ -162,7 +176,7 @@ class YuliuApp(QObject):
         self._refresh_devices(notify=False)
         self._refresh_permissions()
         self._init_autostart()
-        self._refresh_asr_initial()
+        self._refresh_asr_source()
         self._refresh_llm()
 
     def _setup_tray(self) -> None:
@@ -322,33 +336,87 @@ class YuliuApp(QObject):
             self.window.show_notice("还没有获得辅助功能权限。完成授权后请再次点击“授权并重新检查”。", "warn")
 
     # -- ASR model lifecycle --------------------------------------------
-    def _refresh_asr_initial(self) -> None:
+    def _asr_local_dir(self) -> Path | None:
+        raw = self.config.asr_model_path.strip()
+        return Path(raw).expanduser() if raw else None
+
+    def _refresh_asr_source(self) -> None:
+        self.controller.set_asr(None)
+        self._asr = None
+        self._asr_error = False
+        if self.config.asr_source == "service":
+            if not self.config.asr_service_url.strip():
+                self.window.set_asr_status("error", "已选择识别服务，但还没有填写服务地址。")
+                return
+            self._start_asr_load(service=True)
+            return
+        custom = self._asr_local_dir()
+        if custom is not None:
+            if not custom.is_dir():
+                self.window.set_asr_status("error", f"找不到识别模型目录：{custom}")
+                return
+            self._start_asr_load(model_dir=custom)
+            return
+        url = self.config.asr_download_url.strip() or default_asr_download_url()
+        if not is_default_asr_url(url):
+            dest = custom_asr_destination(url, self.paths.models_dir)
+            if not dest.is_dir():
+                self.window.set_asr_status("missing", "尚未从配置的下载地址获取识别模型。点击下载后会自动使用它。")
+                return
+            self._start_asr_load(model_dir=dest)
+            return
         if ASR_MODEL.is_ready(self.paths.models_dir):
             self._start_asr_load()
         else:
-            self.controller.set_asr(None)
             self.window.set_asr_status("missing", "尚未安装离线识别模型。点击下载即可在之后完全离线使用。")
 
     def _on_asr_action(self) -> None:
         if self.tasks.is_running("load_asr") or self.tasks.is_running("install_asr"):
             return
-        if ASR_MODEL.is_ready(self.paths.models_dir) and not self._asr_error:
-            self._start_asr_load()
+        if self.config.asr_source == "service":
+            self._refresh_asr_source()
             return
-        self.window.set_asr_status("installing", "正在下载并校验离线识别模型…")
+        custom = self._asr_local_dir()
+        if custom is not None:
+            self._refresh_asr_source()
+            return
+        url = self.config.asr_download_url.strip() or default_asr_download_url()
+        if is_default_asr_url(url):
+            if ASR_MODEL.is_ready(self.paths.models_dir):
+                self._start_asr_load()
+                return
+        else:
+            dest = custom_asr_destination(url, self.paths.models_dir)
+            if dest.is_dir():
+                self._start_asr_load(model_dir=dest)
+                return
+        default = is_default_asr_url(url)
+        self.window.set_asr_status(
+            "installing",
+            "正在下载并校验离线识别模型…" if default else "正在下载自定义识别模型并检查目录…",
+        )
         installer = ModelInstaller(self.paths.models_dir)
 
         def work(report):
-            installer.install(ASR_MODEL, progress=report)
-            return True
+            if default:
+                installer.install(ASR_MODEL, progress=report)
+                return True
+            return str(download_custom_asr(url, self.paths.models_dir, progress=report))
 
         self.tasks.run("install_asr", work)
 
-    def _start_asr_load(self) -> None:
+    def _start_asr_load(self, *, service: bool = False, model_dir: Path | None = None) -> None:
         if self.tasks.is_running("load_asr"):
             return
-        self.window.set_asr_status("loading", "正在把 480 ms 流式模型载入内存并预热…")
-        asr = StreamingAsr(self.paths.models_dir, num_threads=self.config.asr_num_threads)
+        if service:
+            self.window.set_asr_status("loading", "正在连接识别服务并做一次探测请求…")
+            asr = ServiceAsr(
+                self.config.asr_service_url, model=self.config.asr_service_model,
+                api_key=os.environ.get("YULIU_ASR_API_KEY", ""),
+            )
+        else:
+            self.window.set_asr_status("loading", "正在把流式识别模型载入内存并预热…")
+            asr = StreamingAsr(self.paths.models_dir, num_threads=self.config.asr_num_threads, model_dir=model_dir)
 
         def work(report):
             report(0, 2)
@@ -382,14 +450,21 @@ class YuliuApp(QObject):
         message = str(payload) if payload is not None else ""
         logger.info("task_finished key=%s ok=%s", key, ok)
         if key == "load_asr":
-            if ok and isinstance(payload, StreamingAsr):
+            if ok and payload is not None and bool(getattr(payload, "loaded", False)):
                 self._asr = payload
                 self._asr_error = False
                 self.controller.set_asr(payload)
-                self.window.set_asr_status(
-                    "ready", "流式模型已载入。中英混说会自动识别，识别文字会边听边写入输入框。"
-                )
-                self.window.show_notice("离线识别已就绪，可以开始听写了。", "success")
+                if isinstance(payload, ServiceAsr):
+                    self.window.set_asr_status("ready", "识别服务已连接。识别文字仍会实时写入当前输入框。")
+                    self.window.show_notice("识别服务已就绪，可以开始听写了。", "success")
+                elif getattr(payload, "model_dir", None):
+                    self.window.set_asr_status("ready", "自定义本地识别模型已载入。中英混说会自动识别，文字会边听边写入。")
+                    self.window.show_notice("本地识别模型已就绪，可以开始听写了。", "success")
+                else:
+                    self.window.set_asr_status(
+                        "ready", "流式模型已载入。中英混说会自动识别，识别文字会边听边写入输入框。"
+                    )
+                    self.window.show_notice("离线识别已就绪，可以开始听写了。", "success")
             else:
                 self._asr = None
                 self._asr_error = True
@@ -400,8 +475,17 @@ class YuliuApp(QObject):
         if key == "install_asr":
             if ok:
                 self._asr_error = False
+                if isinstance(payload, str) and payload:
+                    self.config = replace(self.config, asr_source="local", asr_model_path=payload)
+                    try:
+                        self.config_store.save(self.config)
+                        self.controller.update_config(self.config)
+                        self.window.mark_settings_saved(self.config)
+                    except OSError as exc:
+                        self.window.set_asr_status("error", "自定义识别模型已下载，但保存配置失败：" + str(exc)[:120])
+                        return
                 self.window.show_notice("识别模型下载完成，正在载入…", "success")
-                self._start_asr_load()
+                self._refresh_asr_source()
             else:
                 self._asr_error = True
                 self.window.set_asr_status("error", "识别模型下载失败：" + message)
@@ -412,6 +496,15 @@ class YuliuApp(QObject):
             if token != self._llm_token:
                 return
             if ok:
+                if isinstance(payload, str) and payload:
+                    self.config = replace(self.config, llm_source="local", llm_model_path=payload)
+                    try:
+                        self.config_store.save(self.config)
+                        self.controller.update_config(self.config)
+                        self.window.mark_settings_saved(self.config)
+                    except OSError as exc:
+                        self.window.set_llm_status("error", "自定义修正模型已下载，但保存配置失败：" + str(exc)[:120])
+                        return
                 self.window.show_notice("本地修正组件安装完成，正在启动…", "success")
                 self._refresh_llm()
             else:
@@ -442,20 +535,42 @@ class YuliuApp(QObject):
                 return
             if ok and bool(payload):
                 api_key = os.environ.get("YULIU_LLM_API_KEY", "")
-                self._corrector = LocalChatCorrector(self.config.external_llm_url, "yuliu-local", api_key)
+                model_name = self.config.llm_service_model.strip() or "yuliu-local"
+                self._corrector = LocalChatCorrector(self.config.external_llm_url, model_name, api_key)
                 self.controller.set_corrector(self._corrector, ready=True)
-                self.window.set_llm_status("external", "已连接到配置的本机 OpenAI 兼容服务。")
+                self.window.set_llm_status("external", "已连接到配置的 OpenAI 兼容服务。")
             else:
                 self._corrector = None
                 self.controller.set_corrector(None, ready=False)
                 self.window.set_llm_status(
-                    "error", "无法连接外部本地服务。请确认地址正确且模型服务已启动，然后点击“重试本地修正”。"
+                    "error", "无法连接配置的修正服务。请确认地址正确且模型服务已启动，然后点击“重试本地修正”。"
                 )
             return
 
     # -- LLM lifecycle ---------------------------------------------------
     def _stop_llm_async(self) -> None:
         self.tasks.run("stop_llm", lambda _report: self._llm_manager.stop())
+
+    def _llm_local_override(self) -> Path | None:
+        raw = self.config.llm_model_path.strip()
+        return Path(raw).expanduser() if raw else None
+
+    def _llm_local_ready(self) -> tuple[bool, str, Path | None]:
+        if not runtime_ready(self.paths.models_dir):
+            return False, "尚未安装本地修正运行时", None
+        custom = self._llm_local_override()
+        if custom is not None:
+            if not custom.is_file():
+                return False, f"找不到修正模型文件：{custom}", None
+            return True, "", custom
+        url = self.config.llm_download_url.strip() or default_llm_download_url()
+        if not is_default_llm_url(url):
+            path = custom_llm_destination(url, self.paths.models_dir)
+            if not path.is_file():
+                return False, "尚未从配置的下载地址获取修正模型", None
+            return True, "", path
+        available, message = llm_available(self.paths.models_dir)
+        return available, message, None
 
     def _refresh_llm(self) -> None:
         self._llm_token += 1
@@ -466,62 +581,84 @@ class YuliuApp(QObject):
             self._stop_llm_async()
             self.window.set_llm_status("disabled", "智能修正已在设置中关闭。识别与实时输入照常工作。")
             return
-        external = self.config.external_llm_url.strip()
-        if external:
+        if self.config.llm_source == "service":
+            external = self.config.external_llm_url.strip()
+            if not external:
+                self._stop_llm_async()
+                self.window.set_llm_status("error", "已选择修正服务，但还没有填写服务地址。")
+                return
             self._stop_llm_async()
-            self.window.set_llm_status("starting", "正在检查配置的外部本地服务…")
+            self.window.set_llm_status("starting", "正在检查配置的修正服务…")
             self.tasks.run(
                 f"external_llm:{token}",
                 lambda _report: check_llm_health(external, 1.5),
             )
             return
-        available, message = llm_available(self.paths.models_dir)
+        available, message, model_path = self._llm_local_ready()
         if not available:
-            self.window.set_llm_status("missing", message + "。点击安装后即可完全离线修正。")
+            self.window.set_llm_status("missing", message + "。点击安装或检查路径后即可使用。")
             return
         self.window.set_llm_status("starting", "正在启动本地修正模型并预热，这可能需要几秒…")
         self.tasks.run(
             f"start_llm:{token}",
-            lambda _report: self._llm_manager.ensure_running(timeout=75.0),
+            lambda _report: self._llm_manager.ensure_running(timeout=75.0, model_path=model_path),
         )
 
     def _on_llm_action(self) -> None:
         if self.tasks.is_running("install_llm") or self.tasks.is_running("start_llm"):
             return
-        available, _message = llm_available(self.paths.models_dir)
-        if self.config.external_llm_url.strip() or available:
+        if self.config.llm_source == "service":
+            self._refresh_llm()
+            return
+        if self._llm_local_override() is not None:
+            # A user-selected file is never replaced automatically by a download.
             self._refresh_llm()
             return
         root = self.paths.models_dir
-        need_runtime = not runtime_ready(root)
+        url = self.config.llm_download_url.strip() or default_llm_download_url()
+        default = is_default_llm_url(url)
         model_file = LLM_MODEL.files[0]
-        need_model = not is_file_ready(root / model_file.path, model_file.size)
+        model_path = root / model_file.path if default else custom_llm_destination(url, root)
+        need_model = (not is_file_ready(model_path, model_file.size)) if default else (not model_path.is_file())
+        need_runtime = not runtime_ready(root)
+        if not need_runtime and not need_model:
+            self._refresh_llm()
+            return
         spec = runtime_spec()
         runtime_bytes = spec.archive.size if (need_runtime and spec is not None) else 0
-        model_bytes = model_file.size if need_model else 0
-        total = runtime_bytes + model_bytes
-        if total <= 0:
+        model_bytes = model_file.size if (default and need_model) else 0
+        if default and (runtime_bytes + model_bytes) <= 0:
             self._refresh_llm()
             return
         self._llm_token += 1
         token = self._llm_token
         self._corrector = None
         self.controller.set_corrector(None, ready=False)
-        self.window.set_llm_status("installing", "正在下载本地修正模型与运行时…")
+        self.window.set_llm_status(
+            "installing",
+            "正在下载本地修正模型与运行时…" if default else "正在下载自定义修正模型与运行时…",
+        )
         installer = ModelInstaller(root, workers=4)
 
         def work(report):
+            model_total = model_bytes if default else remote_size(url)
+            total_local = runtime_bytes + model_total
             base = 0
             if need_runtime:
                 def runtime_progress(done, _total):
-                    report(base + int(done * runtime_bytes / max(1, runtime_bytes)), total)
+                    report(base + int(done * runtime_bytes / max(1, runtime_bytes)), max(total_local, runtime_bytes))
                 install_runtime(root, progress=runtime_progress)
                 base += runtime_bytes
-            if need_model:
-                def model_progress(done, _total):
-                    report(base + int(done * model_bytes / max(1, model_bytes)), total)
-                installer.install(LLM_MODEL, progress=model_progress)
-            return True
+            if default:
+                if need_model:
+                    def model_progress(done, _total):
+                        report(base + int(done * model_bytes / max(1, model_bytes)), max(total_local, base + model_bytes))
+                    installer.install(LLM_MODEL, progress=model_progress)
+                return True
+
+            def custom_progress(done, this_total):
+                report(base + done, max(total_local, base + done, base + this_total))
+            return str(download_custom_llm(url, root, progress=custom_progress))
 
         self.tasks.run(f"install_llm:{token}", work)
 
@@ -556,8 +693,13 @@ class YuliuApp(QObject):
                 "其他设置已保存，但开机自启更新失败：" + autostart_error, "warn")
         else:
             self.window.show_notice("设置已保存。", "success")
-        if (cfg.correction_enabled != old.correction_enabled
-                or cfg.external_llm_url != old.external_llm_url):
+        asr_keys = ("asr_source", "asr_model_path", "asr_service_url", "asr_service_model",
+                    "asr_download_url", "asr_num_threads")
+        llm_keys = ("correction_enabled", "llm_source", "llm_model_path", "external_llm_url",
+                    "llm_service_model", "llm_download_url")
+        if any(getattr(cfg, key) != getattr(old, key) for key in asr_keys):
+            self._refresh_asr_source()
+        if any(getattr(cfg, key) != getattr(old, key) for key in llm_keys):
             self._refresh_llm()
         elif cfg.correction_enabled and not self.controller._corrector_ready:
             self._refresh_llm()

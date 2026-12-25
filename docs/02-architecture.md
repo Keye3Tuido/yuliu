@@ -126,7 +126,7 @@
 - caret 位置尝试 AXSelectedTextRange + AXBoundsForRange；取不到时回退到控件位置/尺寸角或鼠标位置。
 - 文字与退格通过 pynput 的 macOS Controller 发送（底层使用 CGEventKeyboardSetUnicodeString），不经过剪贴板。
 - 需要辅助功能权限；打包 Info.plist 必须包含 NSMicrophoneUsageDescription。
-- 自动安装运行时目标为 macOS 13+ Apple Silicon（llama.cpp b13710）；Intel Mac 首版通过“外部本地服务地址”使用智能修正。ASR 受 sherpa-onnx 对应平台 wheel 可用性约束。
+- 自动安装运行时目标为 macOS 13+ Apple Silicon（llama.cpp b13710）；Intel Mac 首版通过模型页的“服务地址”使用智能修正。ASR 受 sherpa-onnx 对应平台 wheel 可用性约束。
 
 ### 4.4 悬浮状态胶囊
 
@@ -154,10 +154,10 @@
 运行时隔离：
 
 - llama-server 只绑定 127.0.0.1 的随机空闲端口，每次启动生成随机 24 字节 API key；没有 Bearer 的请求不能调用模型；CORS 限制为 localhost；关闭 Web UI 与日志。
-- 应用仅在显式动作中联网：模型/运行时下载、用户配置外部本地服务后的健康检查、点击外部链接。
+- 默认本地模型运行时不联网。应用仅在显式动作中联网：模型/运行时下载（默认或自定义 URL）、选择服务地址后的识别/修正请求与健康检查、点击外部链接。
 - 无遥测、账号或崩溃上报。
 - 日志写 `<home>/logs/yuliu.log`（1 MB × 3 滚动），只含状态、任务键、耗时和错误类型，不含 raw/display/candidate 等转写正文；session_finished 摘要移除 text。
-- 配置只保存快捷键、麦克风索引、修正偏好和外部本地服务 URL；不保存 API key、录音、转写历史。
+- 配置只保存快捷键、麦克风索引、修正偏好、模型来源/下载 URL 与服务 URL；API key 只从环境变量读取，不保存；不保存录音、转写历史。
 - 主输入通道不使用剪贴板。
 
 ## 6. 模块地图
@@ -204,3 +204,12 @@
 - **开机自启**：`autostart.py` 使用当前用户范围的后端：Windows 写 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `Yuliu` 值；macOS 写 `~/Library/LaunchAgents/io.yuliu.app.autostart.plist` 并 `launchctl bootstrap`。命令统一为 `[当前解释器或打包 exe, (-m yuliu if source), --background]`，不请求管理员权限，不改系统级服务。
 - **配置**：`autostart` 默认 `false`（用户明确勾选后才写入 OS 设置）；`continue_in_background` 默认 `true`。保存设置时先尝试 OS 写入，失败则回退复选框与配置并显示错误；已启用时每次启动按当前位置刷新命令。关闭窗口：托盘存在且后台选项开启 → 隐藏；否则退出。
 - **安全边界**：自启是当前用户登录项，不含管理员、守护进程或隐藏遥测。macOS 的 LaunchAgent 与 `.app` 路径未真机验收；Windows 用隔离注册表键单元测试了写入/读取/删除，真实的注销再登录需人工确认。
+
+## 10. 快捷键捕获与模型来源配置（2026-12-26）
+
+- **快捷键捕获**：`src/yuliu/hotkey_capture.py` 的 ShortcutCaptureButton 使用真实 Qt 按键事件。切换键必须包含一个普通键（字母、数字、Space/Tab/Enter 或 F1–F24）并可带 Ctrl/Alt/Shift/Win；长按键只接受 F1–F24、单个修饰键或 Caps Lock。Esc 取消，非法键显示错误并继续等待。捕获期间按钮发出 capture_state_changed，应用连接到 HotkeyManager.set_capture_mode，使全局热键忽略这期间的按键；保存后仍由原 parse_shortcut / normalize_hold_key / update_bindings 校验与生效。
+- **配置字段**：AppConfig 新增 `asr_source`、`asr_model_path`、`asr_service_url`、`asr_service_model`、`asr_download_url` 与 `llm_source`、`llm_model_path`、`llm_service_model`、`llm_download_url`；外部修正服务复用原 `external_llm_url`。缺省来源是 local，两个下载地址默认由模型规格生成；旧配置有 external_llm_url 且没有 llm_source 时迁移为 service。来源不是 service 时，录入的服务 URL 仍保留但不使用。
+- **本地模型**：本地识别可指定 sherpa-onnx 模型目录，`resolve_asr_paths` 会查找 tokens.txt、encoder*.onnx、decoder*.onnx、joiner*.onnx（默认安装路径仍优先使用原固定文件名）。本地修正可指定 GGUF 文件，`LlamaServerManager.ensure_running(model_path=...)` 以该文件启动；模型路径变化时在锁内停止旧进程并重启。路径不存在会明确显示错误，不自动改用默认文件。
+- **下载**：默认 URL 继续使用带固定 SHA-256 的 ModelInstaller；自定义 `asr_download_url` 可为含四个固定文件名的目录基址（末尾带 /）或 .zip/.tar.bz2/.tar.gz/.tar.xz 压缩包，安全解压并定位模型目录；自定义 `llm_download_url` 必须是 .gguf 直链，存到 models/llm/custom/<url-hash>-<name>。自定义下载不校验固定哈希，只验证 HTTP 成功与 Content-Length（并拒绝过小 GGUF）；下载完成后自动保存模型路径并重新载入。用户显式点击下载，运行中的识别不会临时联网。
+- **服务地址**：识别服务走 `src/yuliu/asr_service.py`，向 OpenAI 兼容的 /v1/audio/transcriptions 发送当前累计音频（16 kHz mono WAV，multipart），约每 0.8 秒提交一次并在停止时发最终请求；加载时先用 0.12 秒静音做探测，子进程单次请求超时 1.8 秒，处于控制器 2.2 秒最终等待窗口内。它是伪流式（partial 由重复请求更新），不是 token 级流式。修正服务复用 OpenAI 兼容的 /v1/chat/completions 与 /health，模型名由 llm_service_model 指定。API key 仅从 YULIU_ASR_API_KEY / YULIU_LLM_API_KEY 环境变量读取，不写入界面配置。
+- **隐私状态**：默认识别/修正都在本机；只有用户选择服务地址并保存后，对应音频或文字才会发送到该 URL（可以是远端自建服务）。主窗口“网络”摘要会显示当前是否使用服务地址。模型下载 URL 只在用户点击下载时访问。

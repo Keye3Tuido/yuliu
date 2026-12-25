@@ -17,6 +17,9 @@ def test_config_round_trip_preserves_specific_microphone(tmp_path):
     assert loaded.external_llm_url.endswith("/v1")
     assert loaded.autostart is True
     assert loaded.continue_in_background is False
+    assert loaded.asr_source == "local" and loaded.llm_source == "local"
+    assert loaded.asr_download_url.startswith("https://") and loaded.llm_download_url.endswith(".gguf")
+    assert loaded.asr_download_url.endswith("/")
 
 
 def test_config_tolerates_bad_json_and_bad_types(tmp_path):
@@ -29,6 +32,14 @@ def test_config_tolerates_bad_json_and_bad_types(tmp_path):
     assert loaded.microphone is None
     assert loaded.hold_enabled is True
     assert loaded.correction_enabled is False
+
+
+def test_legacy_external_llm_url_migrates_to_service_source(tmp_path):
+    p = tmp_path / "config.json"
+    p.write_text('{"external_llm_url": "http://127.0.0.1:11434/v1/"}', encoding="utf-8")
+    loaded = ConfigStore(p).load()
+    assert loaded.llm_source == "service"
+    assert loaded.external_llm_url == "http://127.0.0.1:11434/v1"
 
 
 def test_save_is_atomic_and_leaves_no_temp(tmp_path):

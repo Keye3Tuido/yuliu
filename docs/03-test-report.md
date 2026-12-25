@@ -1,6 +1,6 @@
 # 测试与实测报告
 
-测试日期：2026-12-25（Asia/Shanghai）。测试机：Windows 11（10.0.26200）、AMD Ryzen 9 9900X（12 核 24 线程）、64 GB 内存、显示 3840×2160（Qt 逻辑坐标 1920×1080、DPR 2）。软件：Python 3.14.11、PySide6 6.12.1、sherpa-onnx 2.0.4、llama.cpp b13710、X-ASR 480 ms int8 punct、Qwen3.5 0.8B Instruct Q4_K_M。
+测试日期：2026-12-25；配置升级补充测试：2026-12-26（Asia/Shanghai）。测试机：Windows 11（10.0.26200）、AMD Ryzen 9 9900X（12 核 24 线程）、64 GB 内存、显示 3840×2160（Qt 逻辑坐标 1920×1080、DPR 2）。软件：Python 3.14.11、PySide6 6.12.1、sherpa-onnx 2.0.4、llama.cpp b13710、X-ASR 480 ms int8 punct、Qwen3.5 0.8B Instruct Q4_K_M。
 
 ## 1. 结论
 
@@ -14,7 +14,7 @@
 
     .\.venv\Scripts\python.exe -m pytest -o addopts='' tests -q
 
-结果：**44 passed**（v0.2 最近一次全量运行，约 5.6 秒；v0.1 时为 41 项）。覆盖：
+结果：**54 passed**（2026-12-26 配置升级后的最近一次全量运行，约 7.5 秒；v0.1 时为 41 项）。覆盖：
 
 - 稳定前缀、请求范围按短语标点吸附、24 字符无标点阈值、修订导致旧映射失效与 fallback；
 - 最小差异编辑、UTF-16 代理对、80 次退格上限；
@@ -23,7 +23,10 @@
 - Range 下载器的并发分块、校验、取消、阻止坏哈希；用本地 HTTP 服务器测试；
 - OpenAI 兼容本地服务的鉴权头、temperature=0、接受/拒绝路径、健康检查、边界标点补回；
 - 配置往返、损坏 JSON 容错、原子保存；
-- 自启：后台启动命令、macOS LaunchAgent plist 写入/移除（不调用 launchctl 的单元测试）、Windows 隔离注册表键的写入/读取/删除。
+- 自启：后台启动命令、macOS LaunchAgent plist 写入/移除（不调用 launchctl 的单元测试）、Windows 隔离注册表键的写入/读取/删除；
+- 模型来源：自定义 ASR 目录基址/压缩包下载与解压、encoder/decoder/joiner 文件名发现、自定义 GGUF 下载与扩展名校验、下载 URL 校验；
+- ASR 服务：OpenAI 兼容 multipart WAV 请求、模型字段、健康探测、部分结果与最终结果事件；
+- 配置迁移：旧的 external_llm_url 自动选择 llm_source=service；快捷键捕获模式下全局热键被暂停并清空按下状态。
 
 ## 3. 识别性能（X-ASR 480 ms int8）
 
@@ -130,7 +133,7 @@ PyInstaller 6.22.3 的 Windows onedir 构建成功（dist/Yuliu，约 193 MB）�
 
 - 延迟为同一台 Ryzen 9 9900X、8 线程、llama.cpp b13710、纯 CPU 的实测；模型装载均在约 1 秒级。2B 把“应该”改成“该”的变化被模型守卫接受，说明更大参数并不必然更安全。
 - 采用的最小改动：仅将 `SYSTEM_PROMPT_FINAL` 改为更明确的检查清单和同音错字示例，不放宽任何输出守卫；0.8B Q4 的修对数从 5/8 提升到 6/8，无错样例未见误改。0.8B Q8 没有新增收益且更慢，2B 体积与延迟更高，因此都不进入默认。
-- 用户如需更大模型，仍可用设置页的“外部本地服务地址”指向本机 Ollama / llama.cpp；这不会更改默认下载体积。
+- 用户如需更大模型，仍可用模型页的修正“服务地址”指向本机或自建的 Ollama / llama.cpp；这不会更改默认下载体积。
 
 ### 9.3 新提示后的真实离线 E2E
 
@@ -152,3 +155,21 @@ PyInstaller 6.22.3 的 Windows onedir 构建成功（dist/Yuliu，约 193 MB）�
 - 离屏验证（Qt offscreen，不显示窗口、不抢前台）：真实控件尺寸读取为 164×38；`WindowTransparentForInput`、`WindowDoesNotAcceptFocus`、`WA_ShowWithoutActivating`、`WA_TransparentForMouseEvents` 仍全部为真；样式字体下各状态文字和短错误提示的实测宽度为 24–96 px，均不超过可用宽度 113 px；`grab()` 得到 164×38 位图。
 - `scripts/render_screenshots.py` 在离屏环境重新生成 5 张文档截图（home、home-listening、models、settings、overlay-states），`overlay-states.png` 已人工检查：四个状态完整、无文字截断；图片按放大展示，图头标注真实迷你尺寸。
 - 既有 44 项 pytest 通过；没有新增依赖，也没有更改点击穿透、不抢焦点或定位规则。
+
+## 11. 快捷键捕获与模型来源配置（2026-12-26）
+
+- 全量 pytest：**54 passed**（约 7.5 秒）。新增 `tests/test_model_sources.py`（5 项：基址下载、嵌套压缩包解压、GGUF 直链、encoder/joiner 文件名发现、URL 校验）、`tests/test_asr_service.py`（3 项：URL 规则、multipart 请求、ServiceAsr worker 部分/最终事件）、快捷键捕获模式测试与旧配置迁移测试。
+- **快捷键捕获实际按键**（Qt offscreen，QTest 发送按键，未显示窗口）：
+  - Ctrl+Shift+F9 → 值为 `ctrl+shift+f9`，状态信号 [True, False]；Space → `space`；Esc 取消并保留原值。
+  - hold 按钮 F9 → `f9`；单按 Ctrl → `ctrl`；按 A 被拒绝（错误提示为“长按键请使用 F1-F24 或 Ctrl/Alt/Shift/⌘…”），不改变已存值；Esc 取消。
+  - 在 MainWindow 中点击按钮录入后，`_collect_config()` 读到新快捷键；连接 `shortcut_capture_changed` 的 HotkeyManager 在录入期间 `_capture_mode` 为真，结束后为假；长按被禁用时按钮禁用；重置恢复 Ctrl+Alt+Space / F8。
+- **默认配置免输入**（全新 YULIU_HOME，实际已安装模型，Qt offscreen）：两个来源下拉默认 local；模型目录/服务地址为空；两个下载 URL 输入框等于由模型规格生成的当前默认 URL；点击“保存模型配置”直接成功，配置保存后 `StreamingAsr` 与本地 Qwen 修正服务均进入 ready。没有重新走一遍公网下载；默认字段取自此前已验证安装的同一 ModelInstaller URL。
+- **自定义 URL 下载并自动配置**（本地回环 HTTP 服务充当在线模型源；使用真实 ASR 文件与真实 579 MB GGUF，Qt offscreen）：
+  - 把识别下载 URL 设为 `http://127.0.0.1:<port>/asr/`、修正 URL 设为 `…/custom.gguf`；初始状态 missing。
+  - 触发识别下载：下载四个模型文件、校验、自动把 `models/asr/custom/<hash>` 写入 `asr_model_path`，随后 `StreamingAsr` 载入 ready；界面模型目录等于保存的路径。
+  - 触发修正下载：运行时已安装时下载 GGUF 到 `models/llm/custom/<hash>-custom.gguf`，自动写入 `llm_model_path`，llama-server `_active_model` 等于该路径，状态 ready；界面与配置文件一致。测试后已删除 custom 目录。
+- **两个模型切换服务地址 / 本地模型地址**（本地回环假服务，Qt offscreen）：
+  - 初始本地模型 ready；在模型页把两个来源切换到服务地址并保存：ASR 装载 `ServiceAsr`（服务模型名 mock-whisper，探测请求成功）；修正服务 /health 成功后 `LocalChatCorrector.model == "mock-chat"`，状态 external。
+  - ServiceAsr 的 worker 在 0.2 秒音频后发出 (部分文本, final=False)，追加音频并停止后发出 (完整识别文本, final=True)，证明是真正的部分→最终更新。
+  - 再切回本地模型并分别填入实际 ASR 目录与 GGUF 文件地址：两者 ready；`StreamingAsr.model_dir` 与 `LlamaServerManager._active_model` 精确等于选择的路径，配置文件保存这两个路径。
+- **范围与限制**：服务协议按 OpenAI 兼容接口实测，未测试远端商业服务或其他自定义协议；ASR 服务额外延迟/质量取决于所选服务，尚未形成生产基准；自定义下载只校验 HTTP 成功与 Content-Length，不具固定 SHA-256，需要用户信任来源；自定义 ASR 目录需包含 tokens.txt 与 encoder/decoder/joiner ONNX 文件。

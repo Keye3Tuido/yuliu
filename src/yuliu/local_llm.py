@@ -225,6 +225,7 @@ class LlamaServerManager:
         self.process: subprocess.Popen | None = None
         self.base_url = ""
         self.api_key = ""
+        self._active_model: Path | None = None
         self._lock = threading.Lock()
 
     def _server_path(self) -> Path:
@@ -242,13 +243,16 @@ class LlamaServerManager:
     def check_ready(self) -> bool:
         return bool(self.base_url and self.api_key and check_llm_health(self.base_url, 0.8, self.api_key))
 
-    def ensure_running(self, timeout: float = 75.0) -> tuple[str, str]:
+    def ensure_running(self, timeout: float = 75.0, *, model_path: Path | None = None) -> tuple[str, str]:
         with self._lock:
-            if self.process is not None and self.process.poll() is None and self.check_ready():
+            model = Path(model_path).expanduser().resolve() if model_path is not None else self._model_path()
+            if not model.is_file():
+                raise RuntimeError(f"未找到本地修正模型：{model}")
+            if (self.process is not None and self.process.poll() is None and self.check_ready()
+                    and self._active_model == model):
                 return self.base_url, self.api_key
             self._terminate_locked()
             server = self._server_path()
-            model = self._model_path()
             port = _free_port()
             base_url = f"http://127.0.0.1:{port}"
             api_key = secrets.token_urlsafe(24)
@@ -280,11 +284,13 @@ class LlamaServerManager:
                 start_new_session=(sys.platform != "win32"),
                 env=env,
             )
+            self._active_model = model
             deadline = time.monotonic() + timeout
             while time.monotonic() < deadline:
                 if self.process.poll() is not None:
                     code = self.process.returncode
                     self.process = None
+                    self._active_model = None
                     raise RuntimeError(f"本地修正服务启动失败（退出码 {code}）")
                 if check_llm_health(base_url, 0.7, api_key):
                     self.base_url = base_url
@@ -308,6 +314,7 @@ class LlamaServerManager:
                     pass
         self.base_url = ""
         self.api_key = ""
+        self._active_model = None
 
     def stop(self) -> None:
         with self._lock:

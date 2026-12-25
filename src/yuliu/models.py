@@ -135,6 +135,16 @@ LLM_MODEL = ModelSpec(
 )
 
 
+def default_asr_download_url() -> str:
+    """The current default model location, expressed as a directory base URL."""
+    return ASR_MODEL.files[0].urls[0].rsplit("/", 1)[0] + "/"
+
+
+def default_llm_download_url() -> str:
+    """The current default GGUF download URL (mirror first, official fallback)."""
+    return LLM_MODEL.files[0].urls[0]
+
+
 def _range_part_path(parts_dir: Path, index: int) -> Path:
     return parts_dir / f"{index:05d}.part"
 

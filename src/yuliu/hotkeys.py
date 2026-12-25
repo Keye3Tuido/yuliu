@@ -144,6 +144,7 @@ class HotkeyManager(QObject):
         self._pressed: set[str] = set()
         self._toggle_latched = False
         self._hold_down = False
+        self._capture_mode = False
         self._injecting = 0
         self._suppress_after = 0.0
         self._session_active = False
@@ -157,6 +158,13 @@ class HotkeyManager(QObject):
         self._toggle = parsed
         self._hold = hold
         self._hold_enabled = bool(hold_enabled)
+        self._pressed.clear()
+        self._toggle_latched = False
+        self._hold_down = False
+
+    def set_capture_mode(self, active: bool) -> None:
+        """Ignore global hotkeys while the user is recording a new shortcut."""
+        self._capture_mode = bool(active)
         self._pressed.clear()
         self._toggle_latched = False
         self._hold_down = False
@@ -175,7 +183,7 @@ class HotkeyManager(QObject):
         return self._injecting > 0 or time.monotonic() < self._suppress_after
 
     def _handle_press(self, token: str | None) -> None:
-        if token is None or self._suppressed():
+        if token is None or self._suppressed() or self._capture_mode:
             return
         if token in self._pressed:
             return
@@ -197,7 +205,7 @@ class HotkeyManager(QObject):
             self.user_activity.emit()
 
     def _handle_release(self, token: str | None) -> None:
-        if token is None:
+        if token is None or self._capture_mode:
             return
         self._pressed.discard(token)
         if not set(self._toggle).issubset(self._pressed):

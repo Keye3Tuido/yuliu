@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication
@@ -9,6 +10,7 @@ from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
     QComboBox,
+    QFileDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -27,8 +29,12 @@ from PySide6.QtWidgets import (
 
 from . import __version__
 from .config import AppConfig, default_toggle_shortcut
+from .hotkey_capture import ShortcutCaptureButton
 from .hotkeys import format_shortcut, normalize_hold_key, parse_shortcut
-from .models import ASR_MODEL, LLM_MODEL, human_bytes
+from .model_sources import validate_download_url
+from .models import (
+    ASR_MODEL, LLM_MODEL, default_asr_download_url, default_llm_download_url, human_bytes,
+)
 from .theme import COLORS, set_inline_status
 from .visuals import OrbView, make_icon
 
@@ -64,6 +70,7 @@ class MainWindow(QMainWindow):
     devices_refresh_requested = Signal()
     hidden_to_tray = Signal()
     close_to_quit = Signal()
+    shortcut_capture_changed = Signal(bool)
 
     def __init__(self, config: AppConfig, paths, parent=None):
         super().__init__(parent)
@@ -290,7 +297,7 @@ class MainWindow(QMainWindow):
         self.home_llm_pill = QLabel()
         self.home_llm_pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._add_row_widget(status_box, "智能修正", self.home_llm_pill)
-        self._add_plain_row(status_box, "网络", "无云端请求")
+        self.home_network_label = self._add_plain_row(status_box, "网络", "默认本地 · 无云端请求")
         status_box.addStretch(1)
         bottom.addWidget(status_card, 2)
         box.addLayout(bottom)
@@ -365,6 +372,48 @@ class MainWindow(QMainWindow):
         self.asr_progress.setTextVisible(False)
         self.asr_progress.hide()
         asr_box.addWidget(self.asr_progress)
+
+        asr_grid = QGridLayout()
+        asr_grid.setHorizontalSpacing(12)
+        asr_grid.setVerticalSpacing(7)
+        asr_grid.setColumnStretch(1, 1)
+        asr_grid.addWidget(_label("识别来源", "fieldLabel"), 0, 0)
+        self.asr_source_combo = QComboBox()
+        self.asr_source_combo.addItem("本地模型", "local")
+        self.asr_source_combo.addItem("服务地址", "service")
+        asr_grid.addWidget(self.asr_source_combo, 0, 1)
+        asr_grid.addWidget(_label("模型目录", "fieldLabel"), 1, 0)
+        asr_dir_row = _hbox(spacing=8)
+        self.asr_model_path_edit = QLineEdit()
+        self.asr_model_path_edit.setPlaceholderText("留空使用已下载的默认模型，或选择其他 sherpa-onnx 模型目录")
+        asr_dir_row.addWidget(self.asr_model_path_edit, 1)
+        self.asr_model_browse = QPushButton("浏览…")
+        self.asr_model_browse.setObjectName("secondaryButton")
+        self.asr_model_browse.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.asr_model_browse.clicked.connect(self._browse_asr_model_dir)
+        asr_dir_row.addWidget(self.asr_model_browse)
+        asr_grid.addLayout(asr_dir_row, 1, 1)
+        asr_grid.addWidget(_label("服务地址", "fieldLabel"), 2, 0)
+        self.asr_service_url_edit = QLineEdit()
+        self.asr_service_url_edit.setPlaceholderText("OpenAI 兼容，例如 http://127.0.0.1:8000/v1")
+        asr_grid.addWidget(self.asr_service_url_edit, 2, 1)
+        asr_grid.addWidget(_label("服务模型名", "fieldLabel"), 3, 0)
+        self.asr_service_model_edit = QLineEdit()
+        self.asr_service_model_edit.setPlaceholderText("whisper-1")
+        asr_grid.addWidget(self.asr_service_model_edit, 3, 1)
+        asr_grid.addWidget(_label("下载地址", "fieldLabel"), 4, 0)
+        asr_url_row = _hbox(spacing=8)
+        self.asr_download_url_edit = QLineEdit()
+        self.asr_download_url_edit.setPlaceholderText(default_asr_download_url())
+        asr_url_row.addWidget(self.asr_download_url_edit, 1)
+        self.asr_url_default_button = QPushButton("恢复默认")
+        self.asr_url_default_button.setObjectName("secondaryButton")
+        self.asr_url_default_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.asr_url_default_button.clicked.connect(self._reset_asr_download_url)
+        asr_url_row.addWidget(self.asr_url_default_button)
+        asr_grid.addLayout(asr_url_row, 4, 1)
+        asr_grid.addWidget(_label("压缩包直链（.tar.bz2/.tar.gz/.zip）或模型目录基址（末尾带 /，需含 tokens.txt、encoder.int8.onnx、decoder.onnx、joiner.int8.onnx）。服务需实现 /v1/audio/transcriptions；API key 可用 YULIU_ASR_API_KEY。", "tiny", wrap=True), 5, 0, 1, 2)
+        asr_box.addLayout(asr_grid)
         action_row = _hbox(spacing=10)
         self.asr_action = QPushButton("下载识别模型")
         self.asr_action.setObjectName("primaryButton")
@@ -380,7 +429,7 @@ class MainWindow(QMainWindow):
         info = _vbox(spacing=5)
         info.addWidget(_label("本地 AI 修正", "cardTitle"))
         self.llm_meta_label = _label(
-            LLM_MODEL.title + " · " + LLM_MODEL.license + " · 仅通过本机回环地址调用", "muted", wrap=True)
+            LLM_MODEL.title + " · " + LLM_MODEL.license + " · 默认仅通过本机回环地址调用", "muted", wrap=True)
         info.addWidget(self.llm_meta_label)
         top.addLayout(info, 1)
         self.llm_badge = QLabel()
@@ -393,6 +442,48 @@ class MainWindow(QMainWindow):
         self.llm_progress.setTextVisible(False)
         self.llm_progress.hide()
         llm_box.addWidget(self.llm_progress)
+
+        llm_grid = QGridLayout()
+        llm_grid.setHorizontalSpacing(12)
+        llm_grid.setVerticalSpacing(7)
+        llm_grid.setColumnStretch(1, 1)
+        llm_grid.addWidget(_label("修正来源", "fieldLabel"), 0, 0)
+        self.llm_source_combo = QComboBox()
+        self.llm_source_combo.addItem("本地模型", "local")
+        self.llm_source_combo.addItem("服务地址", "service")
+        llm_grid.addWidget(self.llm_source_combo, 0, 1)
+        llm_grid.addWidget(_label("模型地址", "fieldLabel"), 1, 0)
+        llm_file_row = _hbox(spacing=8)
+        self.llm_model_path_edit = QLineEdit()
+        self.llm_model_path_edit.setPlaceholderText("留空使用已下载的默认模型，或选择其他 GGUF 文件")
+        llm_file_row.addWidget(self.llm_model_path_edit, 1)
+        self.llm_model_browse = QPushButton("浏览…")
+        self.llm_model_browse.setObjectName("secondaryButton")
+        self.llm_model_browse.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.llm_model_browse.clicked.connect(self._browse_llm_model_file)
+        llm_file_row.addWidget(self.llm_model_browse)
+        llm_grid.addLayout(llm_file_row, 1, 1)
+        llm_grid.addWidget(_label("服务地址", "fieldLabel"), 2, 0)
+        self.llm_service_url_edit = QLineEdit()
+        self.llm_service_url_edit.setPlaceholderText("OpenAI 兼容，例如 http://127.0.0.1:11434/v1")
+        llm_grid.addWidget(self.llm_service_url_edit, 2, 1)
+        llm_grid.addWidget(_label("服务模型名", "fieldLabel"), 3, 0)
+        self.llm_service_model_edit = QLineEdit()
+        self.llm_service_model_edit.setPlaceholderText("yuliu-local（Ollama 等请填实际模型名）")
+        llm_grid.addWidget(self.llm_service_model_edit, 3, 1)
+        llm_grid.addWidget(_label("下载地址", "fieldLabel"), 4, 0)
+        llm_url_row = _hbox(spacing=8)
+        self.llm_download_url_edit = QLineEdit()
+        self.llm_download_url_edit.setPlaceholderText(default_llm_download_url())
+        llm_url_row.addWidget(self.llm_download_url_edit, 1)
+        self.llm_url_default_button = QPushButton("恢复默认")
+        self.llm_url_default_button.setObjectName("secondaryButton")
+        self.llm_url_default_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.llm_url_default_button.clicked.connect(self._reset_llm_download_url)
+        llm_url_row.addWidget(self.llm_url_default_button)
+        llm_grid.addLayout(llm_url_row, 4, 1)
+        llm_grid.addWidget(_label("模型地址是本地 GGUF 文件；服务地址需支持 /v1/chat/completions，API key 可用 YULIU_LLM_API_KEY。自定义下载地址应是 .gguf 直链；默认模型使用内置 SHA-256。", "tiny", wrap=True), 5, 0, 1, 2)
+        llm_box.addLayout(llm_grid)
         action_row = _hbox(spacing=10)
         self.llm_action = QPushButton("安装本地修正组件")
         self.llm_action.setObjectName("primaryButton")
@@ -402,6 +493,23 @@ class MainWindow(QMainWindow):
         action_row.addStretch(1)
         llm_box.addLayout(action_row)
         box.addWidget(llm_card)
+
+        model_save_row = _hbox(spacing=10)
+        self.model_save_button = QPushButton("保存模型配置")
+        self.model_save_button.setObjectName("primaryButton")
+        self.model_save_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.model_save_button.clicked.connect(self._on_model_save_clicked)
+        model_save_row.addWidget(self.model_save_button)
+        self.model_feedback = _label("", "muted")
+        model_save_row.addWidget(self.model_feedback, 1)
+        box.addLayout(model_save_row)
+        self.model_error = _label("", "tiny", wrap=True)
+        self.model_error.setStyleSheet("color: #FF9E9E;")
+        self.model_error.hide()
+        box.addWidget(self.model_error)
+
+        self.asr_source_combo.currentIndexChanged.connect(self._update_model_source_enabled)
+        self.llm_source_combo.currentIndexChanged.connect(self._update_model_source_enabled)
 
         guide_card, guide_box = self._card()
         guide_box.addWidget(_label("修正怎样避免帮倒忙", "sectionTitle"))
@@ -420,11 +528,55 @@ class MainWindow(QMainWindow):
         box.addWidget(guide_card)
 
         note = _label(
-            "下载的模型属于各自项目，许可见模型主页；它们不改变语流应用代码的 MIT 许可。模型下载由你主动发起，运行时不访问网络。",
+            "模型属于各自项目，许可见模型主页；它们不改变语流应用代码的 MIT 许可。默认识别与修正都在本机运行；下载 URL 与服务地址只在你主动操作或保存配置后使用。",
             "tiny", wrap=True)
         box.addWidget(note)
         box.addStretch(1)
         return scroll
+
+    # -- model source config helpers ------------------------------------
+    def _browse_asr_model_dir(self) -> None:
+        start = self.asr_model_path_edit.text().strip() or str(self.paths.home)
+        path = QFileDialog.getExistingDirectory(self, "选择本地识别模型目录", start)
+        if path:
+            self.asr_model_path_edit.setText(path)
+            index = self.asr_source_combo.findData("local")
+            if index >= 0:
+                self.asr_source_combo.setCurrentIndex(index)
+
+    def _browse_llm_model_file(self) -> None:
+        start = self.llm_model_path_edit.text().strip() or str(self.paths.home)
+        path, _filter = QFileDialog.getOpenFileName(
+            self, "选择本地修正模型", start, "GGUF 模型 (*.gguf);;所有文件 (*)")
+        if path:
+            self.llm_model_path_edit.setText(path)
+            index = self.llm_source_combo.findData("local")
+            if index >= 0:
+                self.llm_source_combo.setCurrentIndex(index)
+
+    def _reset_asr_download_url(self) -> None:
+        self.asr_download_url_edit.setText(default_asr_download_url())
+
+    def _reset_llm_download_url(self) -> None:
+        self.llm_download_url_edit.setText(default_llm_download_url())
+
+    def _update_model_source_enabled(self, *_args) -> None:
+        try:
+            asr_local = self.asr_source_combo.currentData() != "service"
+            llm_local = self.llm_source_combo.currentData() != "service"
+            for widget, enabled in (
+                (self.asr_model_path_edit, asr_local), (self.asr_model_browse, asr_local),
+                (self.asr_service_url_edit, not asr_local), (self.asr_service_model_edit, not asr_local),
+                (self.llm_model_path_edit, llm_local), (self.llm_model_browse, llm_local),
+                (self.llm_service_url_edit, not llm_local), (self.llm_service_model_edit, not llm_local),
+            ):
+                widget.setEnabled(enabled)
+        except AttributeError:
+            # Called during construction before every field exists.
+            return
+
+    def _on_model_save_clicked(self) -> None:
+        self._save_config_from(self.model_feedback, "正在保存模型配置…")
 
     # -- settings page ---------------------------------------------------
     def _build_settings_page(self) -> QScrollArea:
@@ -451,21 +603,18 @@ class MainWindow(QMainWindow):
         form.setColumnStretch(1, 1)
 
         form.addWidget(_label("切换快捷键", "fieldLabel"), 0, 0)
-        self.toggle_edit = QLineEdit()
-        self.toggle_edit.setPlaceholderText("例如 ctrl+alt+space")
-        self.toggle_edit.setClearButtonEnabled(False)
-        form.addWidget(self.toggle_edit, 0, 1)
-        form.addWidget(_label("修饰键（ctrl / alt / shift / cmd）+ 一个普通键；可用空格分隔书写。", "tiny", wrap=True), 1, 1)
+        self.toggle_capture = ShortcutCaptureButton("toggle", "ctrl+alt+space")
+        form.addWidget(self.toggle_capture, 0, 1)
+        form.addWidget(_label("点击按钮后直接按下组合键（例如 Ctrl+Alt+Space）；Esc 取消。", "tiny", wrap=True), 1, 1)
 
         form.addWidget(_label("按住说话", "fieldLabel"), 2, 0)
         hold_row = _hbox(spacing=10)
-        self.hold_edit = QLineEdit()
-        self.hold_edit.setPlaceholderText("例如 f8")
-        hold_row.addWidget(self.hold_edit, 1)
+        self.hold_capture = ShortcutCaptureButton("hold", "f8")
+        hold_row.addWidget(self.hold_capture, 1)
         self.hold_enabled_check = QCheckBox("启用长按说话")
         hold_row.addWidget(self.hold_enabled_check)
         form.addLayout(hold_row, 2, 1)
-        form.addWidget(_label("建议使用 F1-F24 或单个修饰键（如 alt）。字母或空格会干扰正常输入，因此不开放。", "tiny", wrap=True), 3, 1)
+        form.addWidget(_label("点击按钮后按下 F1-F24、单个修饰键（如 Alt）或 Caps Lock；字母或空格会干扰正常输入，因此不接受。", "tiny", wrap=True), 3, 1)
         trigger_box.addLayout(form)
         self.shortcut_error = _label("", "tiny", wrap=True)
         self.shortcut_error.setStyleSheet("color: #FF9E9E;")
@@ -479,9 +628,14 @@ class MainWindow(QMainWindow):
         self.reset_shortcut_button.clicked.connect(self._reset_shortcuts)
         reset_row.addWidget(self.reset_shortcut_button)
         trigger_box.addLayout(reset_row)
-        self.toggle_edit.textChanged.connect(self._clear_shortcut_error)
-        self.hold_edit.textChanged.connect(self._clear_shortcut_error)
-        self.hold_enabled_check.toggled.connect(self.hold_edit.setEnabled)
+        self.toggle_capture.capture_error.connect(self._show_shortcut_error)
+        self.hold_capture.capture_error.connect(self._show_shortcut_error)
+        self.toggle_capture.capture_state_changed.connect(self._clear_shortcut_error)
+        self.hold_capture.capture_state_changed.connect(self._clear_shortcut_error)
+        self.toggle_capture.capture_state_changed.connect(self.shortcut_capture_changed)
+        self.hold_capture.capture_state_changed.connect(self.shortcut_capture_changed)
+        self.hold_enabled_check.toggled.connect(self.hold_capture.setEnabled)
+        self.hold_enabled_check.toggled.connect(lambda enabled: None if enabled else self.hold_capture.cancel_capture())
         box.addWidget(trigger_card)
 
         mic_card, mic_box = self._card()
@@ -519,11 +673,7 @@ class MainWindow(QMainWindow):
         corr_box.addWidget(_label("智能修正", "sectionTitle"))
         self.correction_check = QCheckBox("启用本地 AI 修正（识别文字会先上屏，不等待模型）")
         corr_box.addWidget(self.correction_check)
-        corr_box.addWidget(_label("外部本地服务地址（可选）", "fieldLabel"))
-        self.external_llm_edit = QLineEdit()
-        self.external_llm_edit.setPlaceholderText("留空使用内置 llama.cpp，例如 http://127.0.0.1:11434/v1")
-        corr_box.addWidget(self.external_llm_edit)
-        corr_box.addWidget(_label("地址必须指向本机的 OpenAI 兼容服务。填写后不再启动内置模型；留空则使用“模型与修正”页的本地组件。", "tiny", wrap=True))
+        corr_box.addWidget(_label("修正模型与识别模型的来源（本地模型 / 服务地址）和下载地址在“模型与修正”页配置。保存后会立即重载相应模型。", "tiny", wrap=True))
         box.addWidget(corr_card)
 
         save_row = _hbox(spacing=12)
@@ -548,7 +698,7 @@ class MainWindow(QMainWindow):
             "• 音频只在内存中经过流式识别，不保存录音文件。<br>"
             "• 不保存转写历史；主窗口显示的“上次听写”只存在于本次运行。<br>"
             "• 日志只包含状态、耗时和错误类型，不包含转写正文。<br>"
-            "• 智能修正请求只发往本机回环地址的模型服务。"
+            "• 默认使用本机模型，不发送云端请求；如果你配置了服务地址，识别或修正请求会发送到该地址。"
             "</div>"
         )
         about.setObjectName("muted")
@@ -772,10 +922,10 @@ class MainWindow(QMainWindow):
             self.llm_action.hide()
             set_inline_status(self.home_llm_pill, "已就绪", "good")
         elif status == "external":
-            set_inline_status(self.llm_badge, "外部本地服务", "good")
+            set_inline_status(self.llm_badge, "服务地址", "good")
             self.llm_progress.hide()
             self.llm_action.hide()
-            set_inline_status(self.home_llm_pill, "外部本地服务", "good")
+            set_inline_status(self.home_llm_pill, "服务地址", "good")
         elif status == "disabled":
             set_inline_status(self.llm_badge, "已关闭", "neutral")
             self.llm_progress.hide()
@@ -836,12 +986,28 @@ class MainWindow(QMainWindow):
             hold = normalize_hold_key(cfg.hold_key)
         except ValueError:
             hold = "f8"
-        self.toggle_edit.setText(toggle_text)
-        self.hold_edit.setText(hold)
+        self.toggle_capture.set_spec(toggle_text)
+        self.hold_capture.set_spec(hold)
         self.hold_enabled_check.setChecked(bool(cfg.hold_enabled))
-        self.hold_edit.setEnabled(bool(cfg.hold_enabled))
+        self.hold_capture.setEnabled(bool(cfg.hold_enabled))
         self.correction_check.setChecked(bool(cfg.correction_enabled))
-        self.external_llm_edit.setText(cfg.external_llm_url)
+        for combo, value in ((self.asr_source_combo, cfg.asr_source), (self.llm_source_combo, cfg.llm_source)):
+            index = combo.findData(value)
+            combo.blockSignals(True)
+            combo.setCurrentIndex(index if index >= 0 else 0)
+            combo.blockSignals(False)
+        self.asr_model_path_edit.setText(cfg.asr_model_path)
+        self.asr_service_url_edit.setText(cfg.asr_service_url)
+        self.asr_service_model_edit.setText(cfg.asr_service_model)
+        self.asr_download_url_edit.setText(cfg.asr_download_url or default_asr_download_url())
+        self.llm_model_path_edit.setText(cfg.llm_model_path)
+        self.llm_service_url_edit.setText(cfg.external_llm_url)
+        self.llm_service_model_edit.setText(cfg.llm_service_model)
+        self.llm_download_url_edit.setText(cfg.llm_download_url or default_llm_download_url())
+        for edit in (self.asr_download_url_edit, self.llm_download_url_edit, self.asr_model_path_edit,
+                     self.llm_model_path_edit, self.asr_service_url_edit, self.llm_service_url_edit):
+            edit.setCursorPosition(0)
+        self._update_model_source_enabled()
         self.autostart_check.setChecked(bool(cfg.autostart) and self._autostart_supported)
         self.background_check.setChecked(bool(cfg.continue_in_background))
         self.toggle_key_label.setText(format_shortcut(toggle_tokens))
@@ -855,13 +1021,39 @@ class MainWindow(QMainWindow):
             self.hold_hint_label.setText("可在设置中开启长按说话")
             self.hold_chip.setEnabled(False)
         self.footer_keys.setText(format_shortcut(toggle_tokens) + (" · " + format_shortcut((hold,)) if cfg.hold_enabled else ""))
+        self._update_network_summary(cfg)
 
     def _collect_config(self) -> AppConfig:
-        toggle_tokens = parse_shortcut(self.toggle_edit.text())
-        hold = normalize_hold_key(self.hold_edit.text())
-        external = self.external_llm_edit.text().strip()
-        if external and (not external.startswith(("http://", "https://")) or any(ch.isspace() for ch in external)):
-            raise ValueError("外部本地服务地址需要以 http:// 或 https:// 开头，且不能包含空格")
+        toggle_tokens = parse_shortcut(self.toggle_capture.value())
+        hold = normalize_hold_key(self.hold_capture.value())
+
+        def service_url(text: str, label: str, required: bool) -> str:
+            value = text.strip().rstrip("/")
+            if not value:
+                if required:
+                    raise ValueError(f"使用服务地址时，{label}不能为空")
+                return ""
+            if not value.startswith(("http://", "https://")) or any(ch.isspace() for ch in value):
+                raise ValueError(f"{label}需要以 http:// 或 https:// 开头，且不能包含空格")
+            return value
+
+        asr_source = self.asr_source_combo.currentData() or "local"
+        llm_source = self.llm_source_combo.currentData() or "local"
+        asr_path = self.asr_model_path_edit.text().strip()
+        llm_path = self.llm_model_path_edit.text().strip()
+        if asr_source == "local" and asr_path and not Path(asr_path).expanduser().is_dir():
+            raise ValueError(f"识别模型目录不存在：{asr_path}")
+        if llm_source == "local" and llm_path and not Path(llm_path).expanduser().is_file():
+            raise ValueError(f"修正模型文件不存在：{llm_path}")
+        asr_service = service_url(self.asr_service_url_edit.text(), "识别服务地址", asr_source == "service")
+        llm_service = service_url(self.llm_service_url_edit.text(), "修正服务地址", llm_source == "service")
+        asr_download = self.asr_download_url_edit.text().strip() or default_asr_download_url()
+        llm_download = self.llm_download_url_edit.text().strip() or default_llm_download_url()
+        try:
+            validate_download_url(asr_download)
+            validate_download_url(llm_download)
+        except ValueError as exc:
+            raise ValueError("下载地址：" + str(exc)) from exc
         microphone = self.mic_combo.currentData()
         if microphone is not None:
             try:
@@ -875,51 +1067,74 @@ class MainWindow(QMainWindow):
             hold_enabled=bool(self.hold_enabled_check.isChecked()),
             microphone=microphone,
             correction_enabled=bool(self.correction_check.isChecked()),
-            external_llm_url=external.rstrip("/"),
+            external_llm_url=llm_service,
+            asr_source=asr_source,
+            asr_model_path=asr_path,
+            asr_service_url=asr_service,
+            asr_service_model=self.asr_service_model_edit.text().strip() or "whisper-1",
+            asr_download_url=asr_download,
+            llm_source=llm_source,
+            llm_model_path=llm_path,
+            llm_service_model=self.llm_service_model_edit.text().strip() or "yuliu-local",
+            llm_download_url=llm_download,
             autostart=bool(self.autostart_check.isChecked()) and self._autostart_supported,
             continue_in_background=bool(self.background_check.isChecked()),
         )
 
-    def _on_save_clicked(self) -> None:
+    def _save_config_from(self, feedback: QLabel, pending: str) -> None:
         try:
             cfg = self._collect_config()
         except ValueError as exc:
-            self._show_shortcut_error(str(exc))
+            self.shortcut_error.setText(str(exc))
+            self.shortcut_error.show()
+            self.model_error.setText(str(exc))
+            self.model_error.show()
             return
         self.shortcut_error.hide()
-        self.settings_feedback.setText("正在保存…")
+        self.model_error.hide()
+        self.settings_feedback.setText(pending)
+        feedback.setText(pending)
         self.settings_saved.emit(cfg)
+
+    def _on_save_clicked(self) -> None:
+        self._save_config_from(self.settings_feedback, "正在保存…")
 
     def mark_settings_saved(self, cfg: AppConfig) -> None:
         self._apply_config_to_ui(cfg)
+        self.model_error.hide()
         self.settings_feedback.setText("已保存")
-        QTimer.singleShot(2500, lambda: self.settings_feedback.setText(""))
+        self.model_feedback.setText("已保存")
+        QTimer.singleShot(2500, lambda: (self.settings_feedback.setText(""), self.model_feedback.setText("")))
 
     def _show_shortcut_error(self, message: str) -> None:
         self.shortcut_error.setText(message)
         self.shortcut_error.show()
 
     def _clear_shortcut_error(self, *_args) -> None:
-        if self.shortcut_error.isVisible():
-            self.shortcut_error.hide()
+        self.shortcut_error.hide()
+
+    def _update_network_summary(self, cfg: AppConfig) -> None:
+        services = []
+        if cfg.asr_source == "service":
+            services.append("识别")
+        if cfg.llm_source == "service" and cfg.correction_enabled:
+            services.append("修正")
+        self.home_network_label.setText(
+            ("使用服务地址（" + "、".join(services) + "）") if services else "默认本地 · 无云端请求")
 
     def _reset_shortcuts(self) -> None:
-        self.toggle_edit.setText(default_toggle_shortcut())
-        self.hold_edit.setText("f8")
+        self.toggle_capture.set_spec(default_toggle_shortcut())
+        self.hold_capture.set_spec("f8")
         self.hold_enabled_check.setChecked(True)
         self.settings_feedback.setText("已恢复默认快捷键，点击“保存设置”后生效")
         self._clear_shortcut_error()
 
     def _reset_settings_defaults(self) -> None:
         cfg = AppConfig()
-        self.toggle_edit.setText(cfg.toggle_shortcut)
-        self.hold_edit.setText(cfg.hold_key)
-        self.hold_enabled_check.setChecked(cfg.hold_enabled)
-        self.correction_check.setChecked(cfg.correction_enabled)
-        self.external_llm_edit.setText(cfg.external_llm_url)
+        self._apply_config_to_ui(cfg)
         self.autostart_check.setChecked(False if not self._autostart_supported else cfg.autostart)
-        self.background_check.setChecked(cfg.continue_in_background)
         self.mic_combo.setCurrentIndex(0)
+        self.model_error.hide()
         self.settings_feedback.setText("已填入默认值，点击“保存设置”后生效")
         self._clear_shortcut_error()
 

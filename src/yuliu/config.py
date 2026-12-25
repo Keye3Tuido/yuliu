@@ -7,6 +7,8 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
+from .models import default_asr_download_url, default_llm_download_url
+
 
 def default_toggle_shortcut() -> str:
     return "cmd+alt+space" if sys.platform == "darwin" else "ctrl+alt+space"
@@ -20,6 +22,15 @@ class AppConfig:
     microphone: int | None = None
     correction_enabled: bool = True
     external_llm_url: str = ""
+    asr_source: str = "local"
+    asr_model_path: str = ""
+    asr_service_url: str = ""
+    asr_service_model: str = "whisper-1"
+    asr_download_url: str = field(default_factory=default_asr_download_url)
+    llm_source: str = "local"
+    llm_model_path: str = ""
+    llm_service_model: str = "yuliu-local"
+    llm_download_url: str = field(default_factory=default_llm_download_url)
     asr_num_threads: int = 2
     stable_hold_ms: int = 180
     min_correction_chars: int = 24
@@ -62,6 +73,18 @@ class AppConfig:
         cfg.toggle_shortcut = cfg.toggle_shortcut.strip().lower() or default_toggle_shortcut()
         cfg.hold_key = cfg.hold_key.strip().lower() or "f8"
         cfg.external_llm_url = cfg.external_llm_url.strip().rstrip("/")
+        # Migration: before v0.3 a non-empty external URL meant "service".
+        if "llm_source" not in raw and cfg.external_llm_url:
+            cfg.llm_source = "service"
+        cfg.asr_source = cfg.asr_source if cfg.asr_source in ("local", "service") else "local"
+        cfg.llm_source = cfg.llm_source if cfg.llm_source in ("local", "service") else "local"
+        cfg.asr_model_path = cfg.asr_model_path.strip()
+        cfg.llm_model_path = cfg.llm_model_path.strip()
+        cfg.asr_service_url = cfg.asr_service_url.strip().rstrip("/")
+        cfg.asr_service_model = cfg.asr_service_model.strip() or "whisper-1"
+        cfg.llm_service_model = cfg.llm_service_model.strip() or "yuliu-local"
+        cfg.asr_download_url = cfg.asr_download_url.strip() or default_asr_download_url()
+        cfg.llm_download_url = cfg.llm_download_url.strip() or default_llm_download_url()
         cfg.asr_num_threads = max(1, min(8, cfg.asr_num_threads))
         cfg.stable_hold_ms = max(80, min(800, cfg.stable_hold_ms))
         cfg.min_correction_chars = max(2, min(80, cfg.min_correction_chars))
