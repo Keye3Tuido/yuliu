@@ -1,0 +1,49 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "yuliu"
+version = "0.1.0"
+description = "Offline, low-latency voice dictation that types where your cursor is."
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "MIT"}
+authors = [{name = "Yuliu contributors"}]
+keywords = ["dictation", "speech-to-text", "offline", "sherpa-onnx", "accessibility"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: X11 Applications :: Qt",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: Microsoft :: Windows",
+  "Operating System :: MacOS",
+  "Programming Language :: Python :: 3",
+  "Topic :: Text Processing :: Linguistic",
+]
+dependencies = [
+  "PySide6>=6.9,<7",
+  "numpy>=1.26",
+  "pynput>=1.7.7",
+  "sherpa-onnx>=1.12",
+  "sounddevice>=0.5",
+  "uiautomation>=2.0; sys_platform == 'win32'",
+  "pyobjc-framework-ApplicationServices>=10.3; sys_platform == 'darwin'",
+  "pyobjc-framework-Quartz>=10.3; sys_platform == 'darwin'",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pyinstaller>=6.10"]
+
+[project.scripts]
+yuliu = "yuliu.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+markers = ["integration: needs local model files or desktop access"]
+
+[tool.yuliu]
+models_dir = "models"

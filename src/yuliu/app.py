@@ -1,0 +1,542 @@
+"""Application orchestration: window, tray, background model tasks and hotkeys."""
+from __future__ import annotations
+
+import logging
+import logging.handlers
+import os
+import sys
+import threading
+import time
+from pathlib import Path
+
+from PySide6.QtCore import QObject, QTimer, Signal, Slot
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
+
+from .audio import list_input_devices
+from .config import AppConfig, ConfigStore
+from .controller import DictationController
+from .correction import LocalChatCorrector, check_llm_health
+from .hotkeys import HotkeyManager
+from .local_llm import (
+    LlamaServerManager,
+    install_runtime,
+    llm_available,
+    llm_model_path,
+    runtime_ready,
+    runtime_spec,
+)
+from .main_window import MainWindow
+from .models import ASR_MODEL, LLM_MODEL, ModelInstaller, human_bytes, is_file_ready
+from .overlay import FloatingOverlay
+from .paths import AppPaths
+from .system import get_system_input
+from .theme import apply_theme
+from .visuals import make_icon
+from .asr import StreamingAsr
+
+logger = logging.getLogger("yuliu")
+
+
+class TaskRunner(QObject):
+    """Run model/backend work on daemon threads and marshal results to Qt."""
+
+    progress = Signal(str, int, int)
+    done = Signal(str, bool, object)
+
+    def __init__(self, parent: QObject | None = None):
+        super().__init__(parent)
+        self._threads: dict[str, threading.Thread] = {}
+
+    def is_running(self, key: str) -> bool:
+        thread = self._threads.get(key)
+        return bool(thread and thread.is_alive())
+
+    def run(self, key: str, fn) -> bool:
+        if self.is_running(key):
+            return False
+
+        def target() -> None:
+            try:
+                result = fn(lambda done, total: self.progress.emit(key, int(done), int(total)))
+            except Exception as exc:
+                logger.info("background_task_failed key=%s error_type=%s", key, type(exc).__name__)
+                self.done.emit(key, False, f"{type(exc).__name__}: {str(exc)[:300]}")
+            else:
+                self.done.emit(key, True, result)
+
+        thread = threading.Thread(target=target, name="yuliu-task-" + key, daemon=True)
+        self._threads[key] = thread
+        thread.start()
+        return True
+
+
+def setup_logging(logs_dir: Path, *, verbose: bool = False) -> None:
+    try:
+        logs_dir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return
+    log = logging.getLogger("yuliu")
+    log.setLevel(logging.INFO)
+    log.propagate = False
+    if not any(getattr(h, "_yuliu_handler", False) for h in log.handlers):
+        handler = logging.handlers.RotatingFileHandler(
+            logs_dir / "yuliu.log", maxBytes=1_000_000, backupCount=2, encoding="utf-8"
+        )
+        handler.setFormatter(logging.Formatter(
+            "%(asctime)s %(levelname)s %(name)s %(message)s"
+        ))
+        handler._yuliu_handler = True  # type: ignore[attr-defined]
+        log.addHandler(handler)
+    if verbose and not any(getattr(h, "_yuliu_console", False) for h in log.handlers):
+        console = logging.StreamHandler()
+        console.setFormatter(logging.Formatter("%(levelname)s %(message)s"))
+        console._yuliu_console = True  # type: ignore[attr-defined]
+        log.addHandler(console)
+
+
+class YuliuApp(QObject):
+    def __init__(self, qt_app: QApplication, *, paths: AppPaths | None = None):
+        super().__init__()
+        self.qt_app = qt_app
+        self.paths = paths or AppPaths.default()
+        self.paths.ensure()
+        self.config_store = ConfigStore(self.paths.config_file)
+        self.config = self.config_store.load()
+        self._input = get_system_input()
+        self._hotkeys = HotkeyManager(
+            self.config.toggle_shortcut, self.config.hold_key, self.config.hold_enabled
+        )
+        self._asr = None
+        self._asr_error = False
+        self._corrector: LocalChatCorrector | None = None
+        self._llm_manager = LlamaServerManager(
+            self.paths.models_dir, threads=max(2, min(8, (os.cpu_count() or 4)))
+        )
+        self._llm_token = 0
+        self._hotkeys_started = False
+        self._hotkeys_disabled = os.environ.get("YULIU_DISABLE_HOTKEYS") == "1"
+        self._quitting = False
+        self._tray_hint_shown = False
+        self._perm_polls = 0
+        self._perm_timer = QTimer(self)
+        self._perm_timer.setInterval(1100)
+        self._perm_timer.timeout.connect(self._poll_permissions)
+
+        self.controller = DictationController(
+            self.config, self._input, None, self._hotkeys, corrector=None, parent=self
+        )
+        self.overlay = FloatingOverlay(self.controller)
+        self.window = MainWindow(self.config, self.paths)
+        self.tasks = TaskRunner(self)
+        self.tray: QSystemTrayIcon | None = None
+
+        self._connect_signals()
+        self._setup_tray()
+        self._bootstrap()
+        self.qt_app.aboutToQuit.connect(self.cleanup)
+
+    # -- wiring ----------------------------------------------------------
+    def _connect_signals(self) -> None:
+        self.window.asr_action_requested.connect(self._on_asr_action)
+        self.window.llm_action_requested.connect(self._on_llm_action)
+        self.window.settings_saved.connect(self._on_settings_saved)
+        self.window.permissions_requested.connect(self._on_permissions_requested)
+        self.window.devices_refresh_requested.connect(lambda: self._refresh_devices(notify=True))
+        self.window.hidden_to_tray.connect(self._on_hidden_to_tray)
+        self.tasks.progress.connect(self._on_task_progress)
+        self.tasks.done.connect(self._on_task_done)
+        self.controller.notice.connect(self._on_notice)
+        self.controller.state_changed.connect(self.window.set_state)
+        self.controller.state_changed.connect(self._on_controller_state)
+        self.controller.level_changed.connect(self.window.set_level)
+        self.controller.preview_changed.connect(self.window.preview_changed)
+
+    def _bootstrap(self) -> None:
+        logger.info("app_start version=%s platform=%s models_dir=%s", "0.1.0", sys.platform, self.paths.models_dir)
+        self._refresh_devices(notify=False)
+        self._refresh_permissions()
+        self._refresh_asr_initial()
+        self._refresh_llm()
+
+    def _setup_tray(self) -> None:
+        if os.environ.get("YULIU_DISABLE_TRAY") == "1" or not QSystemTrayIcon.isSystemTrayAvailable():
+            self.window.set_hide_on_close(False)
+            return
+        tray = QSystemTrayIcon(make_icon(), self)
+        tray.setToolTip("语流 · 待命")
+        menu = QMenu()
+        open_action = menu.addAction("打开语流")
+        open_action.triggered.connect(lambda: self.show_window())
+        settings_action = menu.addAction("设置")
+        settings_action.triggered.connect(lambda: self.show_window(2))
+        menu.addSeparator()
+        quit_action = menu.addAction("退出语流")
+        quit_action.triggered.connect(self.quit_app)
+        tray.setContextMenu(menu)
+        tray.activated.connect(self._on_tray_activated)
+        tray.show()
+        self.tray = tray
+        self.window.set_hide_on_close(True)
+        self.qt_app.setQuitOnLastWindowClosed(False)
+
+    # -- window / tray helpers ------------------------------------------
+    def show_window(self, page: int | None = None) -> None:
+        if page is not None:
+            self.window.show_page(page)
+        self.window.showNormal()
+        self.window.raise_()
+        self.window.activateWindow()
+
+    def _on_tray_activated(self, reason) -> None:
+        if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
+            self.show_window()
+
+    def _on_hidden_to_tray(self) -> None:
+        if self.tray is not None and not self._tray_hint_shown:
+            self._tray_hint_shown = True
+            self.tray.showMessage(
+                "语流仍在后台运行",
+                "回到任意输入框，用快捷键即可开始或停止听写。",
+                QSystemTrayIcon.MessageIcon.Information,
+                4000,
+            )
+
+    def quit_app(self) -> None:
+        if self._quitting:
+            return
+        self._quitting = True
+        self._perm_timer.stop()
+        try:
+            self.overlay.hide()
+        except Exception:
+            pass
+        self.window.force_close()
+        self._cleanup_resources()
+        self.qt_app.quit()
+
+    def cleanup(self) -> None:
+        if self._quitting:
+            self._cleanup_resources()
+            return
+        self._quitting = True
+        self._cleanup_resources()
+
+    def _cleanup_resources(self) -> None:
+        try:
+            self.controller.shutdown()
+        except Exception:
+            pass
+        try:
+            self._llm_manager.stop()
+        except Exception:
+            pass
+        if self.tray is not None:
+            try:
+                self.tray.hide()
+            except Exception:
+                pass
+
+    # -- devices / permissions ------------------------------------------
+    def _refresh_devices(self, *, notify: bool = False) -> None:
+        try:
+            devices = list_input_devices()
+        except Exception:
+            devices = []
+        self.window.set_devices(devices, self.config.microphone)
+        if notify:
+            if devices:
+                self.window.show_notice(f"检测到 {len(devices)} 个输入设备。", "info")
+            else:
+                self.window.show_notice("没有检测到可用的输入设备。请连接麦克风后点击“刷新设备”。", "warn")
+
+    def _refresh_permissions(self) -> None:
+        try:
+            ok, message = self._input.permissions_ok()
+        except Exception:
+            ok, message = False, "无法检查系统权限"
+        self.window.set_permission_status(ok, message)
+        if ok and not self._hotkeys_started and not self._hotkeys_disabled:
+            self._hotkeys.start()
+            self._hotkeys_started = True
+
+    def _on_permissions_requested(self) -> None:
+        ok, _message = self._input.permissions_ok()
+        if ok:
+            self._refresh_permissions()
+            self.window.show_notice("权限状态正常。", "success")
+            return
+        self._input.prompt_permissions()
+        self.window.show_notice("已打开系统权限设置。授权后返回语流，会自动重新检查。", "info")
+        self._perm_polls = 0
+        self._perm_timer.start()
+
+    def _poll_permissions(self) -> None:
+        self._perm_polls += 1
+        ok, _message = self._input.permissions_ok()
+        if ok:
+            self._perm_timer.stop()
+            self._refresh_permissions()
+            self.window.show_notice("辅助功能权限已就绪。", "success")
+        elif self._perm_polls >= 60:
+            self._perm_timer.stop()
+            self.window.show_notice("还没有获得辅助功能权限。完成授权后请再次点击“授权并重新检查”。", "warn")
+
+    # -- ASR model lifecycle --------------------------------------------
+    def _refresh_asr_initial(self) -> None:
+        if ASR_MODEL.is_ready(self.paths.models_dir):
+            self._start_asr_load()
+        else:
+            self.controller.set_asr(None)
+            self.window.set_asr_status("missing", "尚未安装离线识别模型。点击下载即可在之后完全离线使用。")
+
+    def _on_asr_action(self) -> None:
+        if self.tasks.is_running("load_asr") or self.tasks.is_running("install_asr"):
+            return
+        if ASR_MODEL.is_ready(self.paths.models_dir) and not self._asr_error:
+            self._start_asr_load()
+            return
+        self.window.set_asr_status("installing", "正在下载并校验离线识别模型…")
+        installer = ModelInstaller(self.paths.models_dir)
+
+        def work(report):
+            installer.install(ASR_MODEL, progress=report)
+            return True
+
+        self.tasks.run("install_asr", work)
+
+    def _start_asr_load(self) -> None:
+        if self.tasks.is_running("load_asr"):
+            return
+        self.window.set_asr_status("loading", "正在把 480 ms 流式模型载入内存并预热…")
+        asr = StreamingAsr(self.paths.models_dir, num_threads=self.config.asr_num_threads)
+
+        def work(report):
+            report(0, 2)
+            asr.load()
+            report(1, 2)
+            asr.warmup()
+            report(2, 2)
+            return asr
+
+        self.tasks.run("load_asr", work)
+
+    @Slot(str, int, int)
+    def _on_task_progress(self, key: str, done: int, total: int) -> None:
+        if key == "install_asr":
+            self.window.set_asr_progress(done, total)
+        elif key.startswith("install_llm:"):
+            token = self._token_from_key(key)
+            if token == self._llm_token:
+                self.window.set_llm_progress(done, total)
+
+    def _token_from_key(self, key: str) -> int:
+        try:
+            return int(key.rsplit(":", 1)[1])
+        except Exception:
+            return -1
+
+    @Slot(str, bool, object)
+    def _on_task_done(self, key: str, ok: bool, payload: object) -> None:
+        if self._quitting:
+            return
+        message = str(payload) if payload is not None else ""
+        logger.info("task_finished key=%s ok=%s", key, ok)
+        if key == "load_asr":
+            if ok and isinstance(payload, StreamingAsr):
+                self._asr = payload
+                self._asr_error = False
+                self.controller.set_asr(payload)
+                self.window.set_asr_status(
+                    "ready", "流式模型已载入。中英混说会自动识别，识别文字会边听边写入输入框。"
+                )
+                self.window.show_notice("离线识别已就绪，可以开始听写了。", "success")
+            else:
+                self._asr = None
+                self._asr_error = True
+                self.controller.set_asr(None)
+                self.window.set_asr_status("error", "无法载入识别模型：" + message)
+                self.window.show_notice("无法载入识别模型：" + message, "error")
+            return
+        if key == "install_asr":
+            if ok:
+                self._asr_error = False
+                self.window.show_notice("识别模型下载完成，正在载入…", "success")
+                self._start_asr_load()
+            else:
+                self._asr_error = True
+                self.window.set_asr_status("error", "识别模型下载失败：" + message)
+                self.window.show_notice("识别模型下载失败：" + message, "error")
+            return
+        if key.startswith("install_llm:"):
+            token = self._token_from_key(key)
+            if token != self._llm_token:
+                return
+            if ok:
+                self.window.show_notice("本地修正组件安装完成，正在启动…", "success")
+                self._refresh_llm()
+            else:
+                self.window.set_llm_status("error", "本地修正组件安装失败：" + message)
+                self.window.show_notice("本地修正组件安装失败：" + message, "error")
+            return
+        if key.startswith("start_llm:"):
+            token = self._token_from_key(key)
+            if token != self._llm_token:
+                return
+            if ok and isinstance(payload, tuple) and len(payload) == 2:
+                base_url, api_key = payload
+                self._corrector = LocalChatCorrector(str(base_url), "yuliu-local", str(api_key))
+                self.controller.set_corrector(self._corrector, ready=True)
+                self.window.set_llm_status(
+                    "ready", "本地修正模型已启动。停顿后的稳定片段会被小幅纠正，超时会保留原文。"
+                )
+                self.window.show_notice("本地 AI 修正已就绪。", "success")
+            else:
+                self._corrector = None
+                self.controller.set_corrector(None, ready=False)
+                self.window.set_llm_status("error", "本地修正服务未能启动：" + message)
+                self.window.show_notice("本地修正服务未能启动：" + message, "warn")
+            return
+        if key.startswith("external_llm:"):
+            token = self._token_from_key(key)
+            if token != self._llm_token:
+                return
+            if ok and bool(payload):
+                api_key = os.environ.get("YULIU_LLM_API_KEY", "")
+                self._corrector = LocalChatCorrector(self.config.external_llm_url, "yuliu-local", api_key)
+                self.controller.set_corrector(self._corrector, ready=True)
+                self.window.set_llm_status("external", "已连接到配置的本机 OpenAI 兼容服务。")
+            else:
+                self._corrector = None
+                self.controller.set_corrector(None, ready=False)
+                self.window.set_llm_status(
+                    "error", "无法连接外部本地服务。请确认地址正确且模型服务已启动，然后点击“重试本地修正”。"
+                )
+            return
+
+    # -- LLM lifecycle ---------------------------------------------------
+    def _stop_llm_async(self) -> None:
+        self.tasks.run("stop_llm", lambda _report: self._llm_manager.stop())
+
+    def _refresh_llm(self) -> None:
+        self._llm_token += 1
+        token = self._llm_token
+        self._corrector = None
+        self.controller.set_corrector(None, ready=False)
+        if not self.config.correction_enabled:
+            self._stop_llm_async()
+            self.window.set_llm_status("disabled", "智能修正已在设置中关闭。识别与实时输入照常工作。")
+            return
+        external = self.config.external_llm_url.strip()
+        if external:
+            self._stop_llm_async()
+            self.window.set_llm_status("starting", "正在检查配置的外部本地服务…")
+            self.tasks.run(
+                f"external_llm:{token}",
+                lambda _report: check_llm_health(external, 1.5),
+            )
+            return
+        available, message = llm_available(self.paths.models_dir)
+        if not available:
+            self.window.set_llm_status("missing", message + "。点击安装后即可完全离线修正。")
+            return
+        self.window.set_llm_status("starting", "正在启动本地修正模型并预热，这可能需要几秒…")
+        self.tasks.run(
+            f"start_llm:{token}",
+            lambda _report: self._llm_manager.ensure_running(timeout=75.0),
+        )
+
+    def _on_llm_action(self) -> None:
+        if self.tasks.is_running("install_llm") or self.tasks.is_running("start_llm"):
+            return
+        available, _message = llm_available(self.paths.models_dir)
+        if self.config.external_llm_url.strip() or available:
+            self._refresh_llm()
+            return
+        root = self.paths.models_dir
+        need_runtime = not runtime_ready(root)
+        model_file = LLM_MODEL.files[0]
+        need_model = not is_file_ready(root / model_file.path, model_file.size)
+        spec = runtime_spec()
+        runtime_bytes = spec.archive.size if (need_runtime and spec is not None) else 0
+        model_bytes = model_file.size if need_model else 0
+        total = runtime_bytes + model_bytes
+        if total <= 0:
+            self._refresh_llm()
+            return
+        self._llm_token += 1
+        token = self._llm_token
+        self._corrector = None
+        self.controller.set_corrector(None, ready=False)
+        self.window.set_llm_status("installing", "正在下载本地修正模型与运行时…")
+        installer = ModelInstaller(root, workers=4)
+
+        def work(report):
+            base = 0
+            if need_runtime:
+                def runtime_progress(done, _total):
+                    report(base + int(done * runtime_bytes / max(1, runtime_bytes)), total)
+                install_runtime(root, progress=runtime_progress)
+                base += runtime_bytes
+            if need_model:
+                def model_progress(done, _total):
+                    report(base + int(done * model_bytes / max(1, model_bytes)), total)
+                installer.install(LLM_MODEL, progress=model_progress)
+            return True
+
+        self.tasks.run(f"install_llm:{token}", work)
+
+    # -- settings / notices ---------------------------------------------
+    def _on_settings_saved(self, cfg: AppConfig) -> None:
+        old = self.config
+        try:
+            self.config_store.save(cfg)
+        except OSError as exc:
+            self.window.show_notice("保存设置失败：" + str(exc)[:160], "error")
+            self.window.settings_feedback.setText("保存失败")
+            return
+        self.config = cfg
+        self.controller.update_config(cfg)
+        self.window.mark_settings_saved(cfg)
+        self._refresh_devices(notify=False)
+        self.window.show_notice("设置已保存。", "success")
+        if (cfg.correction_enabled != old.correction_enabled
+                or cfg.external_llm_url != old.external_llm_url):
+            self._refresh_llm()
+        elif cfg.correction_enabled and not self.controller._corrector_ready:
+            self._refresh_llm()
+
+    def _on_notice(self, message: str, kind: str) -> None:
+        self.window.show_notice(message, kind)
+        if self.tray is not None and not self.window.isVisible():
+            icon = (QSystemTrayIcon.MessageIcon.Warning if kind in ("warn", "error")
+                    else QSystemTrayIcon.MessageIcon.Information)
+            self.tray.showMessage("语流", message, icon, 3500)
+
+    def _on_controller_state(self, state: str) -> None:
+        if self.tray is not None:
+            if state == "listening":
+                self.tray.setIcon(make_icon("listening"))
+                self.tray.setToolTip("语流 · 正在聆听")
+            elif state == "finalizing":
+                self.tray.setIcon(make_icon("finalizing"))
+                self.tray.setToolTip("语流 · 正在收尾")
+            else:
+                self.tray.setIcon(make_icon("ready"))
+                self.tray.setToolTip("语流 · 待命")
+
+
+def run_gui(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv if argv is None else argv)
+    app = QApplication.instance() or QApplication(argv)
+    app.setApplicationName("Yuliu")
+    app.setApplicationDisplayName("语流")
+    app.setOrganizationName("Yuliu")
+    app.setWindowIcon(make_icon())
+    paths = AppPaths.default()
+    paths.ensure()
+    setup_logging(paths.logs_dir)
+    apply_theme(app)
+    bridge = YuliuApp(app, paths=paths)
+    bridge.window.show()
+    return int(app.exec())

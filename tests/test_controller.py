@@ -1,0 +1,252 @@
+import queue
+import threading
+import time
+
+import pytest
+from PySide6.QtCore import QCoreApplication
+
+from yuliu.asr import AsrEvent
+from yuliu.config import AppConfig
+from yuliu.controller import DictationController, FINALIZING, IDLE, LISTENING
+from yuliu.system.base import CaretInfo
+from yuliu.transcript import CorrectionOutcome
+
+app = QCoreApplication.instance() or QCoreApplication([])
+
+
+class Clock:
+    def __init__(self): self.now = 100.0
+    def __call__(self): return self.now
+    def advance(self, seconds): self.now += seconds
+
+
+class FakeInput:
+    def __init__(self):
+        self.text = ""
+        self.info = CaretInfo(True, 100, 200, 24, "123:456:rid", control="EditControl:Fake")
+        self.same = True
+        self.fail_typing = False
+        self.type_calls = 0
+
+    def permissions_ok(self): return True, ""
+    def prompt_permissions(self): pass
+    def get_caret(self): return self.info
+    def still_same(self, info): return self.same and info.token == self.info.token
+    def type_text(self, text):
+        if self.fail_typing: raise RuntimeError("no")
+        self.text += text; self.type_calls += 1
+    def delete_backward(self, count):
+        assert count <= len(self.text)
+        self.text = self.text[:-count]
+
+
+class FakeCapture:
+    def __init__(self, device):
+        self.device = device
+        self.audio_queue = queue.Queue()
+        self.level = 0.2
+        self.started = False
+        self.stopped = False
+        self.is_open = False
+
+    def start(self): self.started = True; self.is_open = True
+    def stop(self): self.stopped = True; self.is_open = False
+    def get_level(self): return self.level
+
+
+class DummyWorker:
+    def __init__(self): self.alive = True
+
+
+class FakeAsr:
+    loaded = True
+    def __init__(self): self.on_event = None
+    def start_worker(self, **kwargs):
+        self.on_event = kwargs["on_event"]
+        self.generation = kwargs["generation"]
+        return DummyWorker()
+    def emit(self, text, final=False):
+        assert self.on_event is not None
+        self.on_event(AsrEvent(self.generation, text, final))
+
+
+class FakeCorrector:
+    def __init__(self):
+        self.calls = []
+        self.mutate = lambda req: (req.fragment.replace("在座", "在做"), True, "ok", True, "")
+        self.delay = 0.0
+
+    def correct(self, req, timeout_ms):
+        self.calls.append(req)
+        if self.delay: time.sleep(self.delay)
+        candidate, accepted, reason, used, error = self.mutate(req)
+        return CorrectionOutcome(req.id, req.generation, candidate if accepted else "",
+                                 accepted, reason, 8.5, used, error)
+
+
+@pytest.fixture
+def env(monkeypatch):
+    clock = Clock()
+    monkeypatch.setattr("yuliu.controller.time.monotonic", clock)
+    inp = FakeInput()
+    capture = FakeCapture(None)
+
+    def factory(device): return capture
+    cfg = AppConfig(min_correction_chars=2, stable_hold_ms=100,
+                    correction_timeout_ms=500, final_correction_timeout_ms=700)
+    asr = FakeAsr()
+    notices=[]; states=[]; previews=[]; rejected=[]
+    controller = DictationController(cfg, inp, asr, corrector=None,
+                                     capture_factory=factory,
+                                     device_checker=lambda d: (True, ""))
+    controller.notice.connect(lambda m,k: notices.append((m,k)))
+    controller.state_changed.connect(states.append)
+    controller.preview_changed.connect(previews.append)
+    controller.rejected.connect(lambda *a: rejected.append(a))
+    yield controller, inp, capture, asr, clock, notices, states, previews, rejected
+    controller.shutdown()
+
+
+def wait_until(predicate, timeout=2.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate(): return True
+        time.sleep(0.01)
+    return False
+
+
+def start(controller):
+    assert controller._try_start("toggle")
+    assert controller.state == LISTENING
+
+
+def test_start_types_partials_and_stop_finalizes(env):
+    controller, inp, capture, asr, clock, *_ = env
+    start(controller)
+    assert capture.started
+    assert "listening" in env[6]
+    controller._on_asr_update(controller._generation, "我们明", False)
+    assert inp.text == "我们明"
+    controller._on_asr_update(controller._generation, "我们明天去公园", False)
+    assert inp.text == "我们明天去公园"
+    gen = controller._generation
+    controller.request_toggle()
+    assert controller.state == FINALIZING and capture.stopped
+    assert capture.audio_queue.get_nowait() is controller._sentinel
+    clock.advance(0.2)
+    controller._on_asr_update(gen, "我们明天去公园。", True)
+    assert controller.state == IDLE
+    assert inp.text == "我们明天去公园。"
+    assert env[7][-1] == "我们明天去公园。"
+    controller._on_asr_update(gen, "迟到的结果", False)
+    assert inp.text == "我们明天去公园。"
+
+
+def test_not_editable_does_not_open_microphone(env):
+    controller, inp, capture, asr, clock, notices, states, previews, rejected = env
+    inp.info = CaretInfo(False, reason="当前焦点不是编辑框")
+    assert not controller._try_start("toggle")
+    assert controller.state == IDLE and not capture.started
+    assert rejected and "不是编辑框" in rejected[-1][3]
+    assert any("未开始" in m for m,k in notices)
+
+
+def test_no_microphone_does_not_start(env):
+    controller, inp, capture, *_ = env
+    controller._device_checker = lambda d: (False, "未检测到可用麦克风")
+    assert not controller._try_start("toggle")
+    assert controller.state == IDLE and not capture.started
+
+
+def test_focus_loss_freezes_text_without_waiting_for_ai(env):
+    controller, inp, capture, asr, clock, notices, *_ = env
+    start(controller)
+    controller._on_asr_update(controller._generation, "我们明天在座项目汇报", False)
+    inp.same = False
+    clock.advance(0.05)
+    controller._on_tick()
+    assert controller.state == IDLE
+    assert inp.text == "我们明天在座项目汇报"  # no final rewrite, existing text remains
+    assert notices[-1][1] == "warn"
+
+
+def test_user_activity_aborts_and_late_events_are_ignored(env):
+    controller, inp, capture, asr, clock, notices, states, previews, rejected = env
+    start(controller)
+    controller._on_asr_update(controller._generation, "已经写入", False)
+    controller._on_user_activity()
+    assert controller.state == IDLE and capture.stopped
+    old = controller._generation - 1
+    controller._on_asr_update(old, "不该出现", True)
+    assert inp.text == "已经写入"
+
+
+def test_correction_replaces_stable_prefix_after_debounce(env):
+    controller, inp, capture, asr, clock, notices, states, previews, rejected = env
+    corrector = FakeCorrector()
+    controller.set_corrector(corrector, ready=True)
+    start(controller)
+    gen = controller._generation
+    controller._on_asr_update(gen, "我们在座项目汇报", False)
+    assert inp.text == "我们在座项目汇报"
+    clock.advance(0.2)
+    controller._on_tick()  # stable prefix is promoted; one correction is submitted
+    assert wait_until(lambda: controller._pending_future is not None and controller._pending_future.done())
+    clock.advance(0.05)
+    controller._on_tick()  # consume the outcome and perform the minimal diff
+    assert inp.text == "我在做项目汇报" or inp.text == "我们在做项目汇报"
+    # The fake replaces 在座→在做; exact output follows the transcript state.
+    assert "在做" in inp.text
+    assert corrector.calls
+    req = corrector.calls[0]
+    assert req.fragment == "我们在座项目汇报"
+
+
+def test_rejected_correction_keeps_raw_text(env):
+    controller, inp, capture, asr, clock, notices, states, previews, rejected = env
+    corrector = FakeCorrector()
+    corrector.mutate = lambda req: ("完全不同的内容", False, "edit_budget", True, "")
+    controller.set_corrector(corrector, ready=True)
+    start(controller)
+    controller._on_asr_update(controller._generation, "我们在座项目汇报", False)
+    clock.advance(0.2); controller._on_tick()
+    assert wait_until(lambda: controller._pending_future is not None and controller._pending_future.done())
+    clock.advance(0.05); controller._on_tick()
+    assert inp.text == "我们在座项目汇报"
+
+
+def test_two_llm_failures_disable_ai_for_session(env):
+    controller, inp, capture, asr, clock, notices, states, previews, rejected = env
+    corrector = FakeCorrector()
+    corrector.mutate = lambda req: ("", False, "llm_unavailable", False, "timeout")
+    controller.set_corrector(corrector, ready=True)
+    start(controller)
+    controller._on_asr_update(controller._generation, "我们在座项目汇报", False)
+    clock.advance(0.2); controller._on_tick()
+    assert wait_until(lambda: controller._pending_future is not None and controller._pending_future.done())
+    clock.advance(0.05); controller._on_tick()
+    # No more requests because the second failure would be triggered by text growth.
+    controller._on_asr_update(controller._generation, "我们在座项目汇报一下", False)
+    clock.advance(0.2); controller._on_tick()
+    assert wait_until(lambda: controller._pending_future is not None and controller._pending_future.done())
+    clock.advance(0.05); controller._on_tick()
+    assert len(corrector.calls) <= 2
+    assert not controller._llm_active()
+
+
+def test_hold_release_does_not_stop_toggle_session(env):
+    controller, inp, capture, asr, clock, *_ = env
+    start(controller)
+    controller._activation = "toggle"
+    controller.request_hold_stop()
+    assert controller.state == LISTENING
+
+
+def test_hold_starts_and_releases(env):
+    controller, inp, capture, asr, clock, *_ = env
+    assert controller._try_start("hold")
+    controller.request_hold_stop()
+    assert controller.state == FINALIZING
+    gen = controller._generation
+    controller._on_asr_update(gen, "", True)
+    assert controller.state == IDLE

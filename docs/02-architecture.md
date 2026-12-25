@@ -1,0 +1,197 @@
+# 语流架构与安全边界
+
+本文描述 v0.1.0 的实际实现。产品约定见 [产品定义](00-product.md)，证据与选型见 [先行调研](01-research.md)。
+
+## 1. 一页总览
+
+```
+全局快捷键 (pynput) ──┐
+托盘 / 模型安装任务 ──┼──> DictationController（Qt 主线程，状态机）
+麦克风 PortAudio 回调 ─> 100 ms float32 队列 ─> AsrWorker 线程
+                                           │ sherpa-onnx 在线 Zipformer
+                                           ▼
+                           TranscriptState（已定前缀 / 尾部 / 修订映射）
+                              │ 原文立刻显示            │ 稳定片段异步修正
+                              ▼                        ▼
+                    compute_edit 最小差异      LocalChatCorrector（线程池）
+                              │                        │ HTTP 127.0.0.1
+                              ▼                        ▼
+                  Windows InputAdapter        llama-server 子进程（随机端口 + 随机 API key）
+                  SendInput / UIAutomation         Qwen GGUF，仅本机回环
+                              │
+                              ▼
+                     当前可编辑输入框 + 光标旁 FloatingOverlay
+```
+
+- 主线程只做状态机、输入注入和界面更新。
+- PortAudio 回调只拷贝 16 kHz 单声道 float32 音频、更新电平并放入 `queue.Queue`；不做推理或绘图。
+- `AsrWorker` 独占一个 `OnlineStream`，每次 `accept_waveform` 后尽可能 `decode_stream`，发生变化就发出部分结果；停止时补 0.24 秒静音并发送最终结果。
+- 修正在线程池中执行；`llama-server` 是独立子进程。修正永远不阻塞识别或原始文字上屏。
+- 悬浮胶囊是独立顶层窗口：`Tool | FramelessWindowHint | WindowStaysOnTopHint | WindowTransparentForInput | WindowDoesNotAcceptFocus`，并设置 `WA_ShowWithoutActivating` 与 `WA_TransparentForMouseEvents`，不抢焦点、可点击穿透。
+
+## 2. 会话状态机
+
+```
+            触发且门禁通过
+    idle ───────────────────────> listening
+      ▲                              │ 停止触发（切换 / 松开 / 强制停止）
+      │                              ▼
+      ├──────────── 完成 ───────── finalizing（等最终 ASR、修正预算）
+      │
+      └──── 焦点改变 / 用户键鼠 / 写入失败 / 改写超预算 ────> idle
+```
+
+实现位于 `src/yuliu/controller.py`，状态有 `idle`、`listening`、`finalizing`。启动门禁依次为：
+
+1. 本地 ASR 模型已载入并预热；
+2. `device_available()` 确认所选设备有输入通道（真正打开失败也会拒绝开始）；
+3. 平台输入权限正常；
+4. `get_caret()` 返回可编辑、非密码、非只读的焦点。
+
+全部通过才打开麦克风、创建流并进入 `listening`。同一时刻只允许一个会话。`request_toggle()` 在聆听中结束、在收尾中强制提前冻结、在空闲时尝试开始；`request_hold_stop()` 只结束长按启动的会话。停止不依赖焦点是否仍在输入框。
+
+以下事件立即中止并冻结会话（不再继续改，不回滚用户已做的按键）：
+
+- `still_same()` 失效、周期性 UIA/AX 探测发现焦点控件变化或只读/密码化；
+- 会话中出现不属于停止快捷键前缀的普通按键、鼠标点击（`HotkeyManager.user_activity`）；
+- 合成退格/文字失败，或写入前发现焦点改变；
+- 单次差异需要回退超过 80 个字符，防止失控删除。
+
+## 3. 识别、稳定前缀与修订
+
+### 3.1 流式识别
+
+- 模型为 X-ASR-zh-en 480 ms 流式 Zipformer transducer，int8 encoder/joiner，自带标点与英文大小写，中英混说，Apache-2.0。由 `sherpa_onnx.OnlineRecognizer.from_transducer` 加载，`model_type="zipformer2"`，greedy 解码，端点检测关闭。
+- 音频来自 `sounddevice.InputStream`：优先 16 kHz、单声道、float32、100 ms 块；设备拒绝 16 kHz 时用其原生采样率并在回调里线性重采样到 16 kHz。
+- 部分结果：worker 在识别文本变化时发出 `AsrEvent`，经 `_AsrBridge` 的 Qt 信号排队到主线程；当前完整结果成为 `raw`。
+- 最终结果：停止时先关闭音频流，然后把哨兵对象排在音频队列已有块之后；worker 处理完队列，补 0.24 秒静音、`input_finished()`，再排空解码器并发出 `final=True`。如果 2.2 秒内没有 final，控制器把当前 raw 当作最终文本继续收尾。
+- 不用 VAD/自动端点判定“用户说完”；用户通过切换键或松开长按键明确结束。
+- 模型加载与预热（解码 0.25 秒静音）在后台任务中完成，避免第一次热键才加载。
+
+### 3.2 已定前缀与尾部
+
+`TranscriptState`（`src/yuliu/transcript.py`）保存：
+
+| 字段 | 含义 |
+| --- | --- |
+| raw | ASR 当前整段结果，可能修订尾部 |
+| stable_len | raw[:stable_len] 已稳定到可以交给模型 |
+| corrected_len / corrected | 已处理的 raw 前缀及其显示文本（含模型修正） |
+| in_flight | 当前唯一的模型请求，带 id、generation 与 raw 范围 |
+
+稳定规则：raw 连续保持 `stable_hold_ms`（默认 180 ms）后，将前缀提升为稳定前缀；非最终状态下不把不完整的拉丁字母/数字词交给模型，末尾英文词继续作为尾部。如果 ASR 后续修订命中 `corrected_len` 之前的位置，无法安全映射经过任意 AI 改写的文本，因此会丢弃修正映射、重新等待稳定，并忽略带旧 id/范围的 in-flight 结果。安全优先于保留旧修正。
+
+### 3.3 快路径与模型路径
+
+- 快路径 `normalize_fragment()` 立即运行，只做确定性排版：去掉汉字之间和中文标点后的空格；清理句首/停顿处“嗯/呃/额”等填充词；合并有限的常见重复词（我们、这个、就是、我我…）；合并重复标点。它不猜同音字、不改写措辞。
+- `_llm_active()` 为真时，`next_request()` 在稳定前缀内优先取到**最后一个短语标点**为止（含该标点）的连续片段；这样从短语边界修正，不把半句话切碎。若没有标点，只有非空格字符数达到 `min_correction_chars`（默认 24）才提交整段稳定前缀；最终化时无论长短补一次。所有请求使用同一套 final 风格 few-shot 提示；**不发送上文**，因为实测 Qwen3.5 0.8B 会把上文并入输出。若模型删掉片段边界标点，客户端会补回原文的边界标点（模型把逗号改成句号则保留模型结果）。
+- 同一时刻只有一次模型请求。返回后由 `TranscriptState.accept_correction()` 校验 id、generation、范围、原文；过期或原文已变化的请求无操作。
+- 超时（活动中默认 2.2 s；最终 4.5 s）则放弃该请求，快路径文本成为该范围结果，然后继续后续片段或完成。
+- 模型/服务不可用连续两次后，本会话停用模型路径，转为只做快路径。
+
+### 3.4 修正守卫
+
+模型经本地 OpenAI 兼容 `/v1/chat/completions` 调用，`temperature=0`，要求只返回改后的片段。响应必须通过 `correction_allowed(raw_fragment, candidate)`：
+
+- 非空、无换行/制表符；长度不能异常扩张（≤ 原长 ×1.6 + 8）或收缩（> 原长 ×0.4 + 4）；
+- 不含“作为 AI / 抱歉 / 无法完成 / 以下是修正”等助手解释；
+- 与原文 `SequenceMatcher` 相似度 ≥ 0.62；
+- 改动字符数（opcodes 累计）不超过 `max(3, min(32, ceil(len(raw)*0.34)+1))`；
+- 输出清洗只剥离 Markdown 围栏、常见“修正后：”前缀、成对引号和换行。
+
+这组门槛是保守产品策略，不是语法正确的证明；宁可漏改，也不让模型乱改。
+
+## 4. 原地写入：所有权、差异与平台适配
+
+### 4.1 会话所有权
+
+`_inserted` 是当前会话写入输入框的字符串（从空串开始，不读取也不保存输入框原有内容）。期望文本来自 `TranscriptState.display`，即 corrected 拼接快路径处理的尾部。`compute_edit(current, desired)` 求公共前缀得到 `EditPlan(backspaces, text)`，先发送退格，再发送 Unicode 文字；只可能删除 `_inserted` 中属于本会话的字符。
+
+用户的原有文字、光标之前的内容、剪贴板都属于用户，不读取、不改写。会话结束/中止后 `_frozen=True`，不再写入；迟到的 worker 结果因 generation 不匹配被忽略。
+
+边界：应用不知道目标控件是否截断、自动格式化或自动补全，也无法接管它的撤销栈。如果目标行为与我们以为的写入不一致，后续差异会按 `_inserted` 计算而可能出错；因此任何实际用户键鼠/焦点变化都会立即冻结，合成失败则中止。首版没有“撤销整段会话”的承诺。
+
+### 4.2 Windows
+
+- 前台窗口、线程焦点与 caret 句柄由 `GetForegroundWindow` / `GetGUIThreadInfo` 快速获取，用于每 80 ms 的 `still_same()` 廉价校验。
+- 启动前和约每 320 ms 用 `uiautomation` 的 `GetFocusedControl()` 检查：ControlType 为 Edit/Document/ComboBox、IsEnabled、HasKeyboardFocus、ValueIsReadOnly 不为 True、IsPassword 为 False。不报告只读属性时仅视为未知，不直接拒绝，但明确报告只读或密码时会拒绝。
+- Caret 位置来自 UIA TextPattern 选中范围的最后一组边界矩形；取不到时退回控件外接矩形附近。UIA/Win32 返回物理屏幕像素，`overlay.physical_to_qt()` 用当前显示器矩形与 Qt 逻辑 geometry/devicePixelRatio 映射到逻辑坐标（本机 3840×2160 物理 / 1920×1080 逻辑、DPR 2）。
+- 文字通过 SendInput 的 `KEYEVENTF_UNICODE` 发 UTF-16 码元；退格用 `VK_BACK`。WinUI RichEdit 会丢弃同一 SendInput 批次里的多个退格，所以实测后改成每个退格单独一对 down/up、间隔 16 ms；Unicode 每 96 字符一批并间隔 1 ms。失败抛出 InputError，控制器中止。
+
+### 4.3 macOS
+
+实现位于 `src/yuliu/system/macos.py`；测试机是 Windows，因此标记为“已实现，未做真机验收”。
+
+- 用 ApplicationServices Accessibility：`AXIsProcessTrusted` 检查权限，`AXUIElementCreateSystemWide` 取 AXFocusedUIElement，接受 AXTextField / AXTextArea / AXSearchField / AXComboBox，拒绝 AXSecureTextField，并尽可能检查 AXValue 是否可设置。
+- caret 位置尝试 AXSelectedTextRange + AXBoundsForRange；取不到时回退到控件位置/尺寸角或鼠标位置。
+- 文字与退格通过 pynput 的 macOS Controller 发送（底层使用 CGEventKeyboardSetUnicodeString），不经过剪贴板。
+- 需要辅助功能权限；打包 Info.plist 必须包含 NSMicrophoneUsageDescription。
+- 自动安装运行时目标为 macOS 13+ Apple Silicon（llama.cpp b13710）；Intel Mac 首版通过“外部本地服务地址”使用智能修正。ASR 受 sherpa-onnx 对应平台 wheel 可用性约束。
+
+### 4.4 悬浮状态胶囊
+
+`src/yuliu/overlay.py` 的 FloatingOverlay 是独立无边框顶层窗口，固定 236×56 逻辑像素，优先放在光标右下（放不下则上翻/左移并按屏幕可用边界裁剪）。状态：
+
+| 状态 | 触发 | 绘制 |
+| --- | --- | --- |
+| listening | 进入 listening | 青紫渐变 orb，受 12.5 Hz 电平驱动的四柱与脉冲外环 |
+| finalizing | 进入 finalizing | 旋转弧 + 呼吸中心点 |
+| rejected | 门禁失败 | 2 秒红色提示，不打开麦克风 |
+| 已修正闪光 | 模型修改被接受 | 右上角短暂星芒，不打断聆听 |
+
+动画定时器 33 ms，仅显示时运行；失焦/中止时隐藏。`WA_ShowWithoutActivating`、WindowTransparentForInput、WA_TransparentForMouseEvents 让胶囊不成为输入目标。电平、caret 锚点、状态与 rejected 都通过 Qt 信号连接。
+
+## 5. 模型、运行时与离线边界
+
+| 组件 | 默认 | 来源 / 校验 | 大小 | 许可 |
+| --- | --- | --- | --- | --- |
+| ASR | X-ASR 480 ms int8 punct | 4 个文件，SHA-256 固定在 models.py；优先 hf-mirror.com，回退 huggingface.co | ≈161.4 MB | Apache-2.0 |
+| LLM | Qwen3.5 0.8B Instruct GGUF（以 models.py 为准） | GGUF 单文件，SHA-256 固定 | 约 553 MB | Apache-2.0 |
+| 运行时 | llama.cpp b13710 | 官方 release 压缩包，SHA-256 固定；Windows x64 与 macOS arm64 | 26.5 / 17.1 MB | MIT |
+
+模型文件不在 Git 仓库中。用户点击“下载”时，ModelInstaller 用 HTTP Range 按 4 MiB 分块并发下载，完整分块可断点续传；拼装后计算 SHA-256，失配即删除临时文件。按固定大小判断“已安装”，只有安装/验证才全量哈希。Qwen 的 SHA 与发布方 LFS 元数据一致，ASR 三个大文件的摘要与镜像的 LFS 元数据一致、源码固定记录。
+
+运行时隔离：
+
+- llama-server 只绑定 127.0.0.1 的随机空闲端口，每次启动生成随机 24 字节 API key；没有 Bearer 的请求不能调用模型；CORS 限制为 localhost；关闭 Web UI 与日志。
+- 应用仅在显式动作中联网：模型/运行时下载、用户配置外部本地服务后的健康检查、点击外部链接。
+- 无遥测、账号或崩溃上报。
+- 日志写 `<home>/logs/yuliu.log`（1 MB × 3 滚动），只含状态、任务键、耗时和错误类型，不含 raw/display/candidate 等转写正文；session_finished 摘要移除 text。
+- 配置只保存快捷键、麦克风索引、修正偏好和外部本地服务 URL；不保存 API key、录音、转写历史。
+- 主输入通道不使用剪贴板。
+
+## 6. 模块地图
+
+| 模块 | 职责 |
+| --- | --- |
+| __main__.py | 桌面入口；--diagnose、--list-devices、--transcribe、--benchmark |
+| app.py | 组装窗口/托盘/控制器；后台任务、模型生命周期、权限轮询 |
+| main_window.py | 首页、模型与修正、设置三页窗口；状态与表单校验 |
+| overlay.py | 光标旁状态胶囊、动态绘制与高 DPI 定位 |
+| visuals.py / theme.py | 矢量 orb、配色与样式表 |
+| controller.py | 会话状态机、门禁、焦点校验、异步修正调度与上屏 |
+| transcript.py | 稳定前缀、修正映射、修正守卫 |
+| editing.py | 最小差异与最大退格上限 |
+| asr.py / audio.py | 流式识别 worker、WAV 工具与麦克风采集 |
+| correction.py / local_llm.py | 本地模型请求、响应守卫、运行时下载、llama-server 管理 |
+| models.py | 模型目录、固定哈希、Range 下载器与校验 |
+| system/ | Windows UIA+SendInput、macOS AX+pynput、空实现与 CaretInfo |
+| hotkeys.py | 切换连击与长按状态机、注入事件抑制、键鼠活动信号 |
+| config.py / paths.py | 配置与数据/模型目录解析 |
+| diagnostics.py | 只读诊断（无正文） |
+
+## 7. 数据目录与启动参数
+
+- 默认 home：Windows `%APPDATA%\Yuliu`，macOS `~/Library/Application Support/Yuliu`，Linux `$XDG_DATA_HOME/Yuliu`。
+- 模型目录：`$YULIU_MODELS_DIR` > 源码仓库 `models/`（存在时）> `<home>/models`；打包后用 `<home>/models`。
+- `YULIU_HOME` 覆盖 home（隔离测试）；`YULIU_DISABLE_HOTKEYS=1`、`YULIU_DISABLE_TRAY=1` 用于无交互冒烟；`YULIU_LLAMA_SERVER` 可指向 llama-server。
+- 配置 `<home>/config.json`（原子替换）；日志 `<home>/logs/yuliu.log`。
+- 关闭主窗口会隐藏到托盘；真正退出用托盘菜单。退出时停止本次启动的 llama-server、热键监听与控制器。
+
+## 8. 取舍与尚未覆盖
+
+- 不做历史存储或撤销整段；只有内存中的“上次听写”预览和复制。撤销由目标应用承担，且逐字符/退格会打断其撤销栈。
+- 不是所有输入框：Windows 依赖 UIAutomation 的控件类型/只读/密码报告；终端、画布、部分 Electron 自定义编辑器可能无法识别而拒绝开始；提权窗口受 UIPI 限制，游戏/远程桌面未覆盖。
+- 没有热插拔恢复、领域热词、个人词典 UI、翻译或格式化。
+- macOS 仍需真机验收：见 [macOS 验收清单](04-macos-checklist.md)。
+- Windows 真实输入验证覆盖了 WinUI Notepad、真实 SendInput Unicode 与退格；浏览器和 Electron 的实际输入兼容性仍需逐应用确认。
