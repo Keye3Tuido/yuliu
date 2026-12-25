@@ -23,6 +23,7 @@
 
 - 关闭主窗口是否隐藏到托盘现在由 `continue_in_background` 决定；关闭该选项时关闭窗口会退出并停止热键。
 - 版本 0.3.0（2026-12-26），首个带 GitHub Release 标签的公开版本，包含 0.2.0 开发阶段的全部内容；README、产品决策、架构、macOS 清单、测试报告与许可说明已同步。
+- 发布：GitHub Release v0.3.0 已发布 `Yuliu-Windows-x64.exe` 与 SHA256；macOS arm64 包因 GitHub-hosted runner 排队超时未产出，工作流保留可重试。
 
 ## [0.1.0] — 2026-12-25
 

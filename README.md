@@ -6,7 +6,8 @@
 
 [![应用首页](docs/assets/home.png)](docs/assets/home.png)
 
-> **当前版本 v0.3.0 · GitHub Release**
+> **当前版本 v0.3.0 · [GitHub Release](https://github.com/Keye3Tuido/yuliu/releases/tag/v0.3.0)**
+> - 本版已发布 Windows x64 单文件包；macOS 包因 GitHub-hosted runner 排队 15 分钟后分配失败，暂未随 Release 附上。
 > - v0.3 新增：语音识别与本地纠错两个独立模型卡片窗口；添加 URL 下载卡片、已下载模型与服务地址切换、所有地址默认值；停止后完整收尾；快捷键冲突检测。
 > - 已包含 v0.2 的 Windows / macOS 一键启动脚本、可配置开机自启、关闭窗口后继续后台运行与双平台发布工作流。
 > - Windows 11：流式识别、Qwen3.5 本地修正、真实 WinUI Notepad 输入与焦点检测已实测（2026-12-25）。

@@ -32,9 +32,9 @@
 
 ## GitHub Actions 发布
 
-- `.github/workflows/ci.yml`：Windows 与 macOS 的 Python 3.12 测试。
-- `.github/workflows/release.yml`：手动触发或推送 `v*` 标签时，在 windows-latest / macos-15 上分别构建并上传 `Yuliu-Windows-x64.exe`（Windows 单文件）与 `Yuliu-macOS-arm64.zip`（macOS .app）；标签触发会创建 GitHub Release 并附上这两个产物（softprops/action-gh-release，需 contents: write）。产物未签名，下载 macOS 包后可能需要在 Finder 中右键打开；正式发布请先签名/公证，并附上第三方许可文本包。
-- 工作流新增部分尚未在本机真实 GitHub Actions 上运行；本地已验证 Windows onedir 构建/冒烟与 macOS spec 语法。
+- `.github/workflows/ci.yml`：push/PR 默认只跑 windows-latest / Python 3.12 测试；macOS 测试可通过 workflow_dispatch 勾选 `run_macos` 手动触发（macos-15）。
+- `.github/workflows/release.yml`：推送 `v*` 标签默认构建 Windows 单文件并创建/更新 Release（`Yuliu-Windows-x64.exe`）。macOS 作业是 opt-in：设置仓库 Actions 变量 `ENABLE_MACOS=true`，或 workflow_dispatch 勾选 `build_macos`；macOS 成功时 `attach-macos` 作业把 `Yuliu-macOS-arm64.zip` 附到同一 Release。产物未签名，macOS 包解压后可能需要在 Finder 中右键打开；正式发布请先签名/公证并附第三方许可。
+- v0.3.0 实测：Windows release job success；macOS job 因 GitHub-hosted runner 未分配（macos-14 报镜像退役，macos-15 排队 15 分钟后被取消）没有产出 macOS 包，标签触发的 release job 被跳过；该版本由 API 手动发布 Release 并附 Windows artifact + SHA256。随后把 macOS 作业改为上述 opt-in，避免 runner 不可用继续拖累每次 push/tag；macOS 包待 runner 可用后手动重跑。
 
 ## 运行时与数据位置
 

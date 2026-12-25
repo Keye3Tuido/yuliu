@@ -26,7 +26,7 @@
 3. **没有单实例保护。** `src/yuliu/__main__.py` 直接创建 `YuliuApp`，仓库没有 QLocalServer / QLockFile / 命名互斥量。启动两份源码版或两个快捷方式时，两套监听都会触发同一快捷键，可能同时注入文字；本轮冲突探测（RegisterHotKey）看不到另一个 pynput 实例。**建议**：`QLockFile` + `QLocalServer` 唤醒已有实例，第二次启动只显示已有窗口后退出；补双启动离屏测试。
 4. **ASR 服务是累计上传的伪流式，长会话会二次放大。** `ServiceAsrWorker.run` 每次部分结果和最终请求都 `np.concatenate(chunks)` 把“从会话开始到现在的全部音频”重新上传；约 0.8 s 一次、单请求 1.8 s 超时。对 30–60 s 的连续说话，上传量随会话长度成平方增长；服务慢时会积压 chunk，请求失败只写未展示的 `last_error`，最终退回旧 `last_text`。**建议**：标为实验模式或实现增量/会话式流式协议，不要每次重传全量；设置会话上限并把服务失败明确显示/回退给用户。
 5. **4 s 宽限仍是硬截止。** 本轮把等待从 2.2 s 提高到 4.0 s，但停止后队列积压、慢 CPU、服务 1.8 s 请求可能合计超过 4 s；到点即按当前 raw 定型，之后迟到的 final 因 generation 已增被忽略，没有缺字提示。**建议**：以 worker 完成/取消事件为主，设置可见的“仍在收尾”状态或可选继续等待；超时显示为降级而不是静默成功。
-6. **macOS 只读边界与真机证据仍不足。** 除第 1 条的 settable 判断外，macOS 的 AX 权限、只读文本区、中文输入法与打包路径没有真机验收；CI 的 macOS 作业只跑 pytest 与 CLI smoke，不启动 .app（且当前仓库没有 remote，CI 尚未实际运行）。发布物未签名/公证。**建议**：修正 macOS 的全部文本角色只读判定并执行 macOS 清单、代码签名/公证；在远端 CI 真正跑通前不要把 macOS 标成已测试。
+6. **macOS 只读边界与真机证据仍不足。** 除第 1 条的 settable 判断外，macOS 的 AX 权限、只读文本区、中文输入法与打包路径没有真机验收；CI 的 macOS 作业只跑 pytest 与 CLI smoke，不启动 .app（v0.3.0 Actions 实测：Windows 测试通过；macOS 作业因 GitHub-hosted runner 排队 15 分钟后取消，未执行。CI/release 的 macOS 作业已改为按需触发，待 runner 恢复后再验）。发布物未签名/公证。**建议**：修正 macOS 的全部文本角色只读判定并执行 macOS 清单、代码签名/公证；在远端 CI 真正跑通前不要把 macOS 标成已测试。
 
 ### P2 — 值得尽快修
 
