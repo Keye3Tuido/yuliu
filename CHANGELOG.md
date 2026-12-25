@@ -9,6 +9,7 @@
 - 分发：macOS PyInstaller `.app` spec（含麦克风用途声明、LSUIElement 菜单栏模式与图标）；GitHub Actions 双平台发布工作流（tag 触发 Windows 单文件 exe 与 macOS `.app` zip 产物）；Windows onedir 与单文件便携版（`YuliuPortable.exe`，73.6 MB）已重建并做离屏冒烟。
 - 决策记录：ADR 0002 比较 Handy（MIT）、VoiceInk（GPL-3.0）、Vibe XASR 与自研；决定不 fork、继续 MIT 语流，并说明 X-ASR 480 ms + Qwen3.5 0.8B + 可选外部更大本地模型的选型。
 - 测试：44 项；新增 Windows 隔离注册表键、macOS LaunchAgent plist、后台命令与设置页失败回滚的验证。
+- 模型复评：实测 X-ASR 960 ms、Qwen3.5 2B Q4、Qwen3.5 0.8B Q8 后，保留 480 ms + 0.8B Q4_K_M；更新校对提示，同组 18 例的错字修正从 5/8 提升到 6/8，并记录限制（ADR 0003）。
 
 ### 变更
 
