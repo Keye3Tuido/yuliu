@@ -413,4 +413,8 @@ decoupling mode: source-level (one deployable)
 
 ## 4. Recorded decisions
 
-None yet. Agents record conclusions for review items with arch_record_decision.
+- **DEP-11** (2026-12-25, lead-agent): 通过（首版） Reason: 平台差异集中在 yuliu/system 的适配器与工厂；controller、transcript 等内层没有按平台或实现类型复制的条件分支。唯一与 DPI 有关的转换位于 overlay 的边界绘制层。
+- **CMP-01** (2026-12-25, lead-agent): 有条件通过（单应用首版） Reason: 首版只有终端用户这一类主要行为者。app.py 负责组装与后台任务，controller.py 负责会话编排，main_window.py 负责视图，按变更原因分文件。若以后出现插件作者、团队管理员或自动更新等独立行为者，再按行为者拆分组件；当前不提前拆。
+- **CMP-06** (2026-12-25, lead-agent): 通过 Reason: 跨模块共享的是协议、纯函数和固定测试模型，没有把变更原因不同的相似业务分支合并。主窗口状态文案与悬浮胶囊的绘制/交互目的不同，分别保留。
+- **CLS-03** (2026-12-25, lead-agent): 通过 Reason: SystemInput 协议、TranscriptState 的请求/回调与 Corrector 接口都以调用方的需要定义，没有暴露 llama-server 或 ASR 内部结构。模型结果通过小的 CorrectionOutcome 数据传递。
+- **BND-02** (2026-12-25, lead-agent): 部分通过（首版取舍） Reason: MainWindow 直接选择状态文案和表单状态，尚未把 presenter/view-model 独立成类。对单窗口单语言首版这是降低复杂度的取舍；核心会话状态已经在 controller/transcript，若新增第二视图、主题或本地化，应抽出 ViewModel 并补测试。
