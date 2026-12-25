@@ -22,7 +22,7 @@ Status: maintained by cleararch. Sections 1-3 are regenerated from the code on e
 | DEP-10 | auto | pass | no framework base classes or annotations inside |
 | DEP-11 | semantic | review | judged per change; see section 4 |
 | CMP-01 | semantic | review | judged per change; see section 4 |
-| CMP-02 | measure | info | 0 of 6 frequently co-changing file pairs cross component boundaries |
+| CMP-02 | measure | info | 0 of 10 frequently co-changing file pairs cross component boundaries |
 | CMP-03 | measure | info | no interface has 8 or more methods |
 | CMP-04 | measure | info | release metadata: CHANGELOG.md, pyproject.toml |
 | CMP-05 | measure | info | 3 components; toward CCP (split by change) |
@@ -48,7 +48,7 @@ Status: maintained by cleararch. Sections 1-3 are regenerated from the code on e
 | BND-04 | measure | info | main holds 0 types and 1 branches |
 | BND-05 | measure | info | 0 partial boundaries (interface and its only implementations in one component) |
 | TST-01 | auto | pass | production code does not depend on tests |
-| TST-02 | measure | info | 0 test files exercise inner layers directly, 8 go through outer layers |
+| TST-02 | measure | info | 0 test files exercise inner layers directly, 10 go through outer layers |
 | TST-03 | measure | info | 0 test references to component internals, 0 tests coupled to 8 or more production files |
 | TST-04 | auto | pass | no test-support code inside production components |
 | TST-05 | measure | info | 0 inner components have no tests; 0 platform ties in inner layers |
@@ -90,13 +90,13 @@ inner layers depend on abstractions or entities
 
 ### CMP-02
 
-0 of 6 frequently co-changing file pairs cross component boundaries
+0 of 10 frequently co-changing file pairs cross component boundaries
 
 ```json
 {
-  "co_changing_pairs": 6,
+  "co_changing_pairs": 10,
   "pairs_across_components": 0,
-  "pairs_within_components": 6,
+  "pairs_within_components": 10,
   "window_days": 90
 }
 ```
@@ -134,12 +134,12 @@ release metadata: CHANGELOG.md, pyproject.toml
 
 ```json
 {
-  "co_changes": 6,
+  "co_changes": 10,
   "components": 3,
   "cross_component_co_changes": 0,
   "files_per_component": {
     "packaging": 1,
-    "src-yuliu": 20,
+    "src-yuliu": 23,
     "src-yuliu-system": 4
   }
 }
@@ -152,8 +152,8 @@ stability and abstractness per component
 ```json
 {
   "src-yuliu": {
-    "A": 0.026,
-    "D": 0.224,
+    "A": 0.023,
+    "D": 0.227,
     "I": 0.75,
     "layer": "frameworks"
   },
@@ -172,9 +172,9 @@ D mean 0.57, variance 0.12
 
 ```json
 {
-  "mean": 0.571,
+  "mean": 0.572,
   "outliers": [],
-  "variance": 0.12
+  "variance": 0.119
 }
 ```
 
@@ -251,13 +251,13 @@ main holds 0 types and 1 branches
 
 ### TST-02
 
-0 test files exercise inner layers directly, 8 go through outer layers
+0 test files exercise inner layers directly, 10 go through outer layers
 
 ```json
 {
-  "test_files": 8,
+  "test_files": 10,
   "test_only_inner_layers": 0,
-  "tests_through_outer_layers": 8
+  "tests_through_outer_layers": 10
 }
 ```
 - To decide: Do business-rule tests call use cases directly, without UI, database or framework?
@@ -306,9 +306,12 @@ external libraries per layer; inner layers use 0
   "?": [
     "PySide6",
     "builtins",
+    "contextlib",
+    "functools",
     "hashlib",
     "http",
     "json",
+    "numpy",
     "pathlib",
     "plistlib",
     "pytest",
@@ -317,7 +320,8 @@ external libraries per layer; inner layers use 0
     "threading",
     "time",
     "uuid",
-    "winreg"
+    "winreg",
+    "zipfile"
   ],
   "adapters": [
     "ApplicationServices",
@@ -342,6 +346,7 @@ external libraries per layer; inner layers use 0
     "dataclasses",
     "difflib",
     "hashlib",
+    "io",
     "json",
     "logging",
     "math",
@@ -361,8 +366,7 @@ external libraries per layer; inner layers use 0
     "sounddevice",
     "subprocess",
     "sys",
-    "tarfile",
-    "tempfile"
+    "tarfile"
   ]
 }
 ```
@@ -375,7 +379,7 @@ change rate per component (boundaries belong between different rates)
 {
   "commits_per_component": {
     "packaging": 1,
-    "src-yuliu": 3
+    "src-yuliu": 4
   },
   "window_days": 90
 }
@@ -426,3 +430,4 @@ decoupling mode: source-level (one deployable)
 - **CLS-03** (2026-12-25, lead-agent): 通过 Reason: SystemInput 协议、TranscriptState 的请求/回调与 Corrector 接口都以调用方的需要定义，没有暴露 llama-server 或 ASR 内部结构。模型结果通过小的 CorrectionOutcome 数据传递。
 - **BND-02** (2026-12-25, lead-agent): 部分通过（首版取舍） Reason: MainWindow 直接选择状态文案和表单状态，尚未把 presenter/view-model 独立成类。对单窗口单语言首版这是降低复杂度的取舍；核心会话状态已经在 controller/transcript，若新增第二视图、主题或本地化，应抽出 ViewModel 并补测试。
 - **CMP-01** (2026-12-25, lead-agent): 通过（v0.2 复核） Reason: 本次新增的 autostart.py 只对应当前用户管理登录项这一职责；app.py 负责应用生命周期、后台启动与设置协调；main_window.py 只拥有设置表单与状态展示。首版仍只有终端用户这一类行为者，未把多个行为者的规则合并进同一模块。若以后增加设备管理、团队策略或插件分发等行为者，再按其拆分。
+- **CMP-01** (2026-12-26, lead-agent): 通过（v0.2 配置升级复核） Reason: 仍然是单用户桌面应用的同一类行为者：main_window 只负责设置/模型来源表单的展示与校验，hotkey_capture 负责按键录入控件，model_sources 只负责下载与解压，asr_service 只负责 OpenAI 兼容识别服务适配。新增逻辑按职责拆成独立模块，没有把多个行为者的规则合并进一个类。若以后增加团队策略、插件分发或托管服务管理，再按行为者拆分组件。
