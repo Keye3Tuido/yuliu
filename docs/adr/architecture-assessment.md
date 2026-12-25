@@ -22,7 +22,7 @@ Status: maintained by cleararch. Sections 1-3 are regenerated from the code on e
 | DEP-10 | auto | pass | no framework base classes or annotations inside |
 | DEP-11 | semantic | review | judged per change; see section 4 |
 | CMP-01 | semantic | review | judged per change; see section 4 |
-| CMP-02 | measure | info | 0 of 41 frequently co-changing file pairs cross component boundaries |
+| CMP-02 | measure | info | 0 of 68 frequently co-changing file pairs cross component boundaries |
 | CMP-03 | measure | info | no interface has 8 or more methods |
 | CMP-04 | measure | info | release metadata: CHANGELOG.md, pyproject.toml |
 | CMP-05 | measure | info | 3 components; toward CCP (split by change) |
@@ -90,13 +90,13 @@ inner layers depend on abstractions or entities
 
 ### CMP-02
 
-0 of 41 frequently co-changing file pairs cross component boundaries
+0 of 68 frequently co-changing file pairs cross component boundaries
 
 ```json
 {
-  "co_changing_pairs": 41,
+  "co_changing_pairs": 68,
   "pairs_across_components": 0,
-  "pairs_within_components": 41,
+  "pairs_within_components": 68,
   "window_days": 90
 }
 ```
@@ -134,9 +134,9 @@ release metadata: CHANGELOG.md, pyproject.toml
 
 ```json
 {
-  "co_changes": 41,
+  "co_changes": 68,
   "components": 3,
-  "cross_component_co_changes": 18,
+  "cross_component_co_changes": 24,
   "files_per_component": {
     "packaging": 1,
     "src-yuliu": 26,
@@ -381,7 +381,7 @@ change rate per component (boundaries belong between different rates)
 {
   "commits_per_component": {
     "packaging": 1,
-    "src-yuliu": 5
+    "src-yuliu": 6
   },
   "window_days": 90
 }
