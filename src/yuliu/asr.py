@@ -14,6 +14,13 @@ from yuliu.models import ASR_MODEL
 
 SAMPLE_RATE = 16000
 BLOCK_SAMPLES = 1600  # 100 ms
+# The streaming transducer needs trailing silence to emit its last frames. Earlier
+# experiments with a 0.24 s tail dropped words when speech stopped mid-sentence;
+# 1.5 s matched a 2.5 s tail at every tested cut point. This silence is fed only
+# after the user stops and is decoded in small steps so trailing words appear
+# progressively during finalization.
+FINAL_DRAIN_SECONDS = 1.5
+FINAL_DRAIN_STEP_SAMPLES = 1600  # 100 ms
 
 
 class AsrUnavailable(RuntimeError):
@@ -67,6 +74,34 @@ def resolve_asr_paths(models_root: Path, model_dir: Path | None = None) -> AsrPa
         if not path.is_file():
             raise AsrUnavailable(f"流式识别模型文件缺失：{path.name}")
     return paths
+
+
+def _finish_with_drain(recognizer, stream, last_text: str, *,
+                      on_change: Callable[[str], None] | None = None,
+                      cancel_event: threading.Event | None = None) -> str | None:
+    """Feed trailing silence, emit changing text, then finish the stream.
+
+    Returns None when cancelled. The caller emits the final event afterwards.
+    """
+    step = np.zeros(FINAL_DRAIN_STEP_SAMPLES, dtype=np.float32)
+    steps = max(1, int(round(FINAL_DRAIN_SECONDS * SAMPLE_RATE / FINAL_DRAIN_STEP_SAMPLES)))
+    for _ in range(steps):
+        if cancel_event is not None and cancel_event.is_set():
+            return None
+        stream.accept_waveform(SAMPLE_RATE, step)
+        while recognizer.is_ready(stream):
+            recognizer.decode_stream(stream)
+        text = recognizer.get_result(stream).strip()
+        if text != last_text:
+            last_text = text
+            if on_change is not None:
+                on_change(text)
+    if cancel_event is not None and cancel_event.is_set():
+        return None
+    stream.input_finished()
+    while recognizer.is_ready(stream):
+        recognizer.decode_stream(stream)
+    return recognizer.get_result(stream).strip()
 
 
 def read_wav_16k(path: str | Path) -> np.ndarray:
@@ -183,11 +218,8 @@ class StreamingAsr:
                 last = text
                 if on_partial is not None:
                     on_partial(text)
-        stream.accept_waveform(SAMPLE_RATE, np.zeros(int(SAMPLE_RATE * 0.24), dtype=np.float32))
-        stream.input_finished()
-        while self.recognizer.is_ready(stream):
-            self.recognizer.decode_stream(stream)
-        return self.recognizer.get_result(stream).strip()
+        final_text = _finish_with_drain(self.recognizer, stream, last, on_change=on_partial)
+        return final_text or ""
 
 
 class AsrWorker(threading.Thread):
@@ -246,10 +278,18 @@ class AsrWorker(threading.Thread):
                     self._emit(text)
             if self.cancel_event.is_set():
                 return
-            # A short silence tail lets the transducer emit its last tokens.
-            stream.accept_waveform(SAMPLE_RATE, np.zeros(int(SAMPLE_RATE * 0.24), dtype=np.float32))
-            stream.input_finished()
-            final_text = self._decode_ready(stream)
+            # Keep decoding after the user stops: the transducer needs trailing
+            # silence to emit its pending frames. Emit each change as a partial
+            # so text caught up after stop appears progressively.
+            def drained(text: str) -> None:
+                self.last_text = text
+                self._emit(text)
+
+            final_text = _finish_with_drain(
+                rec, stream, self.last_text, on_change=drained,
+                cancel_event=self.cancel_event)
+            if final_text is None or self.cancel_event.is_set():
+                return
             self.last_text = final_text
             self._emit(final_text, final=True)
         except Exception:

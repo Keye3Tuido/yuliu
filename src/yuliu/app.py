@@ -126,6 +126,7 @@ class YuliuApp(QObject):
         )
         self._asr = None
         self._asr_error = False
+        self._asr_token = 0
         self._corrector: LocalChatCorrector | None = None
         self._llm_manager = LlamaServerManager(
             self.paths.models_dir, threads=max(2, min(8, (os.cpu_count() or 4)))
@@ -341,6 +342,7 @@ class YuliuApp(QObject):
         return Path(raw).expanduser() if raw else None
 
     def _refresh_asr_source(self) -> None:
+        self._asr_token += 1
         self.controller.set_asr(None)
         self._asr = None
         self._asr_error = False
@@ -403,7 +405,12 @@ class YuliuApp(QObject):
                 return True
             return str(download_custom_asr(url, self.paths.models_dir, progress=report))
 
-        self.tasks.run("install_asr", work)
+        token = self._asr_token
+
+        def install_work(report):
+            return token, work(report)
+
+        self.tasks.run("install_asr", install_work)
 
     def _start_asr_load(self, *, service: bool = False, model_dir: Path | None = None) -> None:
         if self.tasks.is_running("load_asr"):
@@ -418,15 +425,25 @@ class YuliuApp(QObject):
             self.window.set_asr_status("loading", "正在把流式识别模型载入内存并预热…")
             asr = StreamingAsr(self.paths.models_dir, num_threads=self.config.asr_num_threads, model_dir=model_dir)
 
+        token = self._asr_token
+
         def work(report):
             report(0, 2)
             asr.load()
             report(1, 2)
             asr.warmup()
             report(2, 2)
-            return asr
+            return token, asr
 
         self.tasks.run("load_asr", work)
+
+    def _retry_asr_refresh(self) -> None:
+        if self._quitting:
+            return
+        if self.tasks.is_running("load_asr"):
+            QTimer.singleShot(50, self._retry_asr_refresh)
+            return
+        self._refresh_asr_source()
 
     @Slot(str, int, int)
     def _on_task_progress(self, key: str, done: int, total: int) -> None:
@@ -450,14 +467,20 @@ class YuliuApp(QObject):
         message = str(payload) if payload is not None else ""
         logger.info("task_finished key=%s ok=%s", key, ok)
         if key == "load_asr":
-            if ok and payload is not None and bool(getattr(payload, "loaded", False)):
-                self._asr = payload
+            token, result = (payload if isinstance(payload, tuple) and len(payload) == 2
+                             else (-1, payload))
+            if token != self._asr_token:
+                logger.info("asr_load_stale token=%s current=%s", token, self._asr_token)
+                QTimer.singleShot(0, self._retry_asr_refresh)
+                return
+            if ok and result is not None and bool(getattr(result, "loaded", False)):
+                self._asr = result
                 self._asr_error = False
-                self.controller.set_asr(payload)
-                if isinstance(payload, ServiceAsr):
+                self.controller.set_asr(result)
+                if isinstance(result, ServiceAsr):
                     self.window.set_asr_status("ready", "识别服务已连接。识别文字仍会实时写入当前输入框。")
                     self.window.show_notice("识别服务已就绪，可以开始听写了。", "success")
-                elif getattr(payload, "model_dir", None):
+                elif getattr(result, "model_dir", None):
                     self.window.set_asr_status("ready", "自定义本地识别模型已载入。中英混说会自动识别，文字会边听边写入。")
                     self.window.show_notice("本地识别模型已就绪，可以开始听写了。", "success")
                 else:
@@ -469,14 +492,20 @@ class YuliuApp(QObject):
                 self._asr = None
                 self._asr_error = True
                 self.controller.set_asr(None)
-                self.window.set_asr_status("error", "无法载入识别模型：" + message)
-                self.window.show_notice("无法载入识别模型：" + message, "error")
+                detail = str(result) if result is not None else ""
+                self.window.set_asr_status("error", "无法载入识别模型：" + detail)
+                self.window.show_notice("无法载入识别模型：" + detail, "error")
             return
         if key == "install_asr":
+            token, result = (payload if isinstance(payload, tuple) and len(payload) == 2
+                             else (-1, payload))
+            if token != self._asr_token:
+                logger.info("asr_install_stale token=%s current=%s", token, self._asr_token)
+                return
             if ok:
                 self._asr_error = False
-                if isinstance(payload, str) and payload:
-                    self.config = replace(self.config, asr_source="local", asr_model_path=payload)
+                if isinstance(result, str) and result:
+                    self.config = replace(self.config, asr_source="local", asr_model_path=result)
                     try:
                         self.config_store.save(self.config)
                         self.controller.update_config(self.config)
@@ -488,8 +517,9 @@ class YuliuApp(QObject):
                 self._refresh_asr_source()
             else:
                 self._asr_error = True
-                self.window.set_asr_status("error", "识别模型下载失败：" + message)
-                self.window.show_notice("识别模型下载失败：" + message, "error")
+                detail = str(result) if result is not None else ""
+                self.window.set_asr_status("error", "识别模型下载失败：" + detail)
+                self.window.show_notice("识别模型下载失败：" + detail, "error")
             return
         if key.startswith("install_llm:"):
             token = self._token_from_key(key)
@@ -589,9 +619,10 @@ class YuliuApp(QObject):
                 return
             self._stop_llm_async()
             self.window.set_llm_status("starting", "正在检查配置的修正服务…")
+            api_key = os.environ.get("YULIU_LLM_API_KEY", "")
             self.tasks.run(
                 f"external_llm:{token}",
-                lambda _report: check_llm_health(external, 1.5),
+                lambda _report: check_llm_health(external, 1.5, api_key=api_key),
             )
             return
         available, message, model_path = self._llm_local_ready()

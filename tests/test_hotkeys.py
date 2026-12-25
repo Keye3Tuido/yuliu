@@ -64,6 +64,37 @@ def test_injected_events_are_suppressed():
     assert toggles == [] and user == []
 
 
+def test_pynput_injected_flag_blocks_synthetic_events_and_keeps_real_combo_during_window():
+    from types import SimpleNamespace
+
+    def key(name):
+        return SimpleNamespace(name=name)
+
+    mgr = HotkeyManager("ctrl+alt+space", "f8", True)
+    toggles = []
+    mgr.toggle.connect(lambda: toggles.append(1))
+    for name in ("ctrl", "alt", "space"):
+        mgr._on_press(key(name), True)
+    assert toggles == [] and mgr._pressed == set()
+    # Real events arriving inside the 160 ms fallback window must still work.
+    mgr.begin_injection(); mgr.end_injection()
+    for name in ("ctrl", "alt", "space"):
+        mgr._on_press(key(name), False)
+    assert toggles == [1]
+    for name in ("space", "alt", "ctrl"):
+        mgr._on_release(key(name), False)
+
+
+def test_click_activity_is_not_dropped_during_injection():
+    mgr = HotkeyManager("ctrl+alt+space", "f8", True)
+    activity = []
+    mgr.user_activity.connect(lambda: activity.append(1))
+    mgr.set_session_active(True)
+    mgr.begin_injection()
+    mgr._on_click(0, 0, None, True)
+    assert activity == [1]
+
+
 def test_capture_mode_ignores_global_hotkeys_and_resets_pressed_state():
     mgr = HotkeyManager("ctrl+alt+space", "f8", True)
     toggles=[]

@@ -182,8 +182,16 @@ class HotkeyManager(QObject):
     def _suppressed(self) -> bool:
         return self._injecting > 0 or time.monotonic() < self._suppress_after
 
-    def _handle_press(self, token: str | None) -> None:
-        if token is None or self._suppressed() or self._capture_mode:
+    def _handle_press(self, token: str | None, *, injected: bool | None = None) -> None:
+        # On Windows pynput 1.8+ supplies an injected flag with every callback.
+        # Trust it when present: do not let the legacy 160 ms time window swallow
+        # real stop keys or clicks. The time window remains only as a fallback
+        # for platforms/older pynput builds that do not report the flag.
+        if token is None or self._capture_mode:
+            return
+        if injected is True:
+            return
+        if injected is None and self._suppressed():
             return
         if token in self._pressed:
             return
@@ -204,8 +212,8 @@ class HotkeyManager(QObject):
         if self._session_active:
             self.user_activity.emit()
 
-    def _handle_release(self, token: str | None) -> None:
-        if token is None or self._capture_mode:
+    def _handle_release(self, token: str | None, *, injected: bool | None = None) -> None:
+        if token is None or self._capture_mode or injected is True:
             return
         self._pressed.discard(token)
         if not set(self._toggle).issubset(self._pressed):
@@ -214,20 +222,22 @@ class HotkeyManager(QObject):
             self._hold_down = False
             self.hold_released.emit()
 
-    def _on_press(self, key: object) -> None:
+    def _on_press(self, key: object, injected: bool | None = None) -> None:
         try:
-            self._handle_press(_key_token(key))
+            self._handle_press(_key_token(key), injected=injected)
         except Exception as exc:
             self.error.emit(f"快捷键处理失败：{type(exc).__name__}")
 
-    def _on_release(self, key: object) -> None:
+    def _on_release(self, key: object, injected: bool | None = None) -> None:
         try:
-            self._handle_release(_key_token(key))
+            self._handle_release(_key_token(key), injected=injected)
         except Exception as exc:
             self.error.emit(f"快捷键处理失败：{type(exc).__name__}")
 
     def _on_click(self, _x: int, _y: int, _button: object, pressed: bool) -> None:
-        if pressed and self._session_active and not self._suppressed():
+        # The app never synthesizes mouse input, so a real click must always count
+        # as user activity even during the keyboard-injection fallback window.
+        if pressed and self._session_active:
             self.user_activity.emit()
 
     def start(self) -> None:

@@ -250,3 +250,47 @@ def test_hold_starts_and_releases(env):
     gen = controller._generation
     controller._on_asr_update(gen, "", True)
     assert controller.state == IDLE
+
+
+def test_repeated_toggle_during_finalizing_does_not_discard_pending_text(env):
+    controller, inp, capture, asr, clock, notices, *_ = env
+    start(controller)
+    gen = controller._generation
+    controller._on_asr_update(gen, "我们明天去", False)
+    controller.request_toggle()
+    assert controller.state == FINALIZING
+    controller.request_toggle()  # an impatient second tap must not force-finish
+    assert controller.state == FINALIZING
+    assert any("正在完成" in message for message, _kind in notices)
+    controller._on_asr_update(gen, "我们明天去公园。", True)
+    assert controller.state == IDLE
+    assert inp.text == "我们明天去公园。"
+
+
+def test_final_asr_grace_covers_the_post_stop_drain(env):
+    controller, inp, capture, asr, clock, notices, *_ = env
+    start(controller)
+    controller.request_toggle()
+    clock.advance(3.9)
+    controller._on_tick()
+    assert controller.state == FINALIZING
+    clock.advance(0.2)
+    controller._on_tick()
+    assert controller.state == IDLE
+
+
+def test_final_correction_is_applied_after_stop(env):
+    controller, inp, capture, asr, clock, notices, *_ = env
+    corrector = FakeCorrector()
+    controller.set_corrector(corrector, ready=True)
+    start(controller)
+    gen = controller._generation
+    controller._on_asr_update(gen, "我们在座项目汇报", False)
+    controller.request_toggle()
+    controller._on_asr_update(gen, "我们在座项目汇报。", True)
+    assert controller.state == FINALIZING
+    assert wait_until(lambda: controller._pending_future is not None and controller._pending_future.done())
+    clock.advance(0.05)
+    controller._on_tick()
+    assert "在做" in inp.text
+    assert controller.state == IDLE

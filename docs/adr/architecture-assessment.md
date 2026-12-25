@@ -48,7 +48,7 @@ Status: maintained by cleararch. Sections 1-3 are regenerated from the code on e
 | BND-04 | measure | info | main holds 0 types and 1 branches |
 | BND-05 | measure | info | 0 partial boundaries (interface and its only implementations in one component) |
 | TST-01 | auto | pass | production code does not depend on tests |
-| TST-02 | measure | info | 0 test files exercise inner layers directly, 10 go through outer layers |
+| TST-02 | measure | info | 0 test files exercise inner layers directly, 12 go through outer layers |
 | TST-03 | measure | info | 0 test references to component internals, 0 tests coupled to 8 or more production files |
 | TST-04 | auto | pass | no test-support code inside production components |
 | TST-05 | measure | info | 0 inner components have no tests; 0 platform ties in inner layers |
@@ -139,7 +139,7 @@ release metadata: CHANGELOG.md, pyproject.toml
   "cross_component_co_changes": 0,
   "files_per_component": {
     "packaging": 1,
-    "src-yuliu": 23,
+    "src-yuliu": 24,
     "src-yuliu-system": 4
   }
 }
@@ -251,13 +251,13 @@ main holds 0 types and 1 branches
 
 ### TST-02
 
-0 test files exercise inner layers directly, 10 go through outer layers
+0 test files exercise inner layers directly, 12 go through outer layers
 
 ```json
 {
-  "test_files": 10,
+  "test_files": 12,
   "test_only_inner_layers": 0,
-  "tests_through_outer_layers": 10
+  "tests_through_outer_layers": 12
 }
 ```
 - To decide: Do business-rule tests call use cases directly, without UI, database or framework?
@@ -307,6 +307,7 @@ external libraries per layer; inner layers use 0
     "PySide6",
     "builtins",
     "contextlib",
+    "ctypes",
     "functools",
     "hashlib",
     "http",
@@ -319,6 +320,7 @@ external libraries per layer; inner layers use 0
     "sys",
     "threading",
     "time",
+    "types",
     "uuid",
     "winreg",
     "zipfile"
@@ -431,3 +433,4 @@ decoupling mode: source-level (one deployable)
 - **BND-02** (2026-12-25, lead-agent): 部分通过（首版取舍） Reason: MainWindow 直接选择状态文案和表单状态，尚未把 presenter/view-model 独立成类。对单窗口单语言首版这是降低复杂度的取舍；核心会话状态已经在 controller/transcript，若新增第二视图、主题或本地化，应抽出 ViewModel 并补测试。
 - **CMP-01** (2026-12-25, lead-agent): 通过（v0.2 复核） Reason: 本次新增的 autostart.py 只对应当前用户管理登录项这一职责；app.py 负责应用生命周期、后台启动与设置协调；main_window.py 只拥有设置表单与状态展示。首版仍只有终端用户这一类行为者，未把多个行为者的规则合并进同一模块。若以后增加设备管理、团队策略或插件分发等行为者，再按其拆分。
 - **CMP-01** (2026-12-26, lead-agent): 通过（v0.2 配置升级复核） Reason: 仍然是单用户桌面应用的同一类行为者：main_window 只负责设置/模型来源表单的展示与校验，hotkey_capture 负责按键录入控件，model_sources 只负责下载与解压，asr_service 只负责 OpenAI 兼容识别服务适配。新增逻辑按职责拆成独立模块，没有把多个行为者的规则合并进一个类。若以后增加团队策略、插件分发或托管服务管理，再按行为者拆分组件。
+- **CMP-01** (2026-12-26, lead-agent): 通过（v0.2 冲突检测/收尾修复复核） Reason: 仍是同一类使用者（单个桌面用户）的应用。新增的 hotkey_conflicts 只有纯规则与系统占用探测，asr.py 的 drain 与 controller 的 token 逻辑都属于现有识别/会话组件；main_window 新增的是同一设置表单的冲突提示，不是新行为者。app.py / main_window.py 变大已在 docs/06 作为 P3 可维护性改善列出，但不构成本轮架构阻塞。

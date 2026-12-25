@@ -23,6 +23,9 @@ IDLE = "idle"
 LISTENING = "listening"
 FINALIZING = "finalizing"
 ERROR = "error"
+# The local worker drains the stream with 1.5 s of trailing silence after stop;
+# this budget also covers queued chunks, decoding and the final service request.
+ASR_FINAL_GRACE_SECONDS = 4.0
 
 
 class _AsrBridge(QObject):
@@ -147,7 +150,9 @@ class DictationController(QObject):
         elif self.state == LISTENING:
             self._request_stop()
         elif self.state == FINALIZING:
-            self._force_finish()
+            # Stopping is a request to finish, not a request to discard pending
+            # text. A repeated toggle must not bypass the drain/final correction.
+            self.notice.emit("正在完成最后的识别与修正，请稍候…", "info")
 
     def request_hold_start(self) -> None:
         if self.state == IDLE:
@@ -294,14 +299,6 @@ class DictationController(QObject):
                 except Exception:
                     pass
 
-    def _force_finish(self) -> None:
-        if self.state != FINALIZING:
-            return
-        if self._transcript is not None:
-            self._transcript.abandon_in_flight()
-            self._apply_desired()
-        self._finish_now()
-
     # -- ASR signal from the queued bridge ------------------------------
     @Slot(int, str, bool)
     def _on_asr_update(self, generation: int, text: str, final: bool) -> None:
@@ -360,7 +357,7 @@ class DictationController(QObject):
             self._advance_corrections(now, final=False)
         elif self.state == FINALIZING:
             if not self._final_event_received:
-                if self._stop_requested_at is not None and now - self._stop_requested_at > 2.2:
+                if self._stop_requested_at is not None and now - self._stop_requested_at > ASR_FINAL_GRACE_SECONDS:
                     # The ASR worker did not deliver a final event. Freeze the
                     # last visible text and continue with the correction budget.
                     self._transcript.mark_final()  # type: ignore[union-attr]

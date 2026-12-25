@@ -84,6 +84,11 @@ def _health_url(base_url: str) -> str:
     return base + "/health"
 
 
+def _models_url(base_url: str) -> str:
+    base = _completion_url(base_url)
+    return base[: -len("/chat/completions")] + "/models"
+
+
 @dataclass
 class LocalChatCorrector:
     base_url: str
@@ -185,12 +190,19 @@ class LocalChatCorrector:
 
 
 def check_llm_health(base_url: str, timeout: float = 1.0, api_key: str = "") -> bool:
-    """Return True only when the local/OpenAI-compatible endpoint answers."""
-    try:
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
-        req = urllib.request.Request(_health_url(base_url), headers=headers)
-        with opener.open(req, timeout=timeout) as resp:
-            return 200 <= resp.status < 300
-    except Exception:
-        return False
+    """Return True when a health probe or the OpenAI-compatible models endpoint answers.
+
+    llama-server exposes /health; standard OpenAI-compatible services often expose
+    only /v1/models (and may require the same Bearer token as completion calls).
+    """
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+    for url in (_health_url(base_url), _models_url(base_url)):
+        try:
+            req = urllib.request.Request(url, headers=headers)
+            with opener.open(req, timeout=timeout) as resp:
+                if 200 <= resp.status < 300:
+                    return True
+        except Exception:
+            continue
+    return False

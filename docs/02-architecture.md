@@ -25,7 +25,7 @@
 
 - 主线程只做状态机、输入注入和界面更新。
 - PortAudio 回调只拷贝 16 kHz 单声道 float32 音频、更新电平并放入 `queue.Queue`；不做推理或绘图。
-- `AsrWorker` 独占一个 `OnlineStream`，每次 `accept_waveform` 后尽可能 `decode_stream`，发生变化就发出部分结果；停止时补 0.24 秒静音并发送最终结果。
+- `AsrWorker` 独占一个 `OnlineStream`，每次 `accept_waveform` 后尽可能 `decode_stream`，发生变化就发出部分结果；停止时先读完队列，再分 15 步补 1.5 秒尾静音、边解码边发出新增的部分结果，最后 `input_finished()` 并发最终结果。
 - 修正在线程池中执行；`llama-server` 是独立子进程。修正永远不阻塞识别或原始文字上屏。
 - 悬浮胶囊是独立顶层窗口：`Tool | FramelessWindowHint | WindowStaysOnTopHint | WindowTransparentForInput | WindowDoesNotAcceptFocus`，并设置 `WA_ShowWithoutActivating` 与 `WA_TransparentForMouseEvents`，不抢焦点、可点击穿透。
 
@@ -34,7 +34,7 @@
 ```
             触发且门禁通过
     idle ───────────────────────> listening
-      ▲                              │ 停止触发（切换 / 松开 / 强制停止）
+      ▲                              │ 停止触发（切换 / 松开长按键）
       │                              ▼
       ├──────────── 完成 ───────── finalizing（等最终 ASR、修正预算）
       │
@@ -48,7 +48,7 @@
 3. 平台输入权限正常；
 4. `get_caret()` 返回可编辑、非密码、非只读的焦点。
 
-全部通过才打开麦克风、创建流并进入 `listening`。同一时刻只允许一个会话。`request_toggle()` 在聆听中结束、在收尾中强制提前冻结、在空闲时尝试开始；`request_hold_stop()` 只结束长按启动的会话。停止不依赖焦点是否仍在输入框。
+全部通过才打开麦克风、创建流并进入 `listening`。同一时刻只允许一个会话。`request_toggle()` 在聆听中请求停止、在收尾中只提示正在完成（不提前冻结或丢弃）、在空闲时尝试开始；`request_hold_stop()` 只结束长按启动的会话。停止不依赖焦点是否仍在输入框。
 
 以下事件立即中止并冻结会话（不再继续改，不回滚用户已做的按键）：
 
@@ -64,7 +64,7 @@
 - 模型为 X-ASR-zh-en 480 ms 流式 Zipformer transducer，int8 encoder/joiner，自带标点与英文大小写，中英混说，Apache-2.0。由 `sherpa_onnx.OnlineRecognizer.from_transducer` 加载，`model_type="zipformer2"`，greedy 解码，端点检测关闭。
 - 音频来自 `sounddevice.InputStream`：优先 16 kHz、单声道、float32、100 ms 块；设备拒绝 16 kHz 时用其原生采样率并在回调里线性重采样到 16 kHz。
 - 部分结果：worker 在识别文本变化时发出 `AsrEvent`，经 `_AsrBridge` 的 Qt 信号排队到主线程；当前完整结果成为 `raw`。
-- 最终结果：停止时先关闭音频流，然后把哨兵对象排在音频队列已有块之后；worker 处理完队列，补 0.24 秒静音、`input_finished()`，再排空解码器并发出 `final=True`。如果 2.2 秒内没有 final，控制器把当前 raw 当作最终文本继续收尾。
+- 最终结果：停止时先关闭音频流，然后把哨兵对象排在音频队列已有块之后；worker 处理完队列，再按 100 ms 步进补 1.5 秒尾静音（`FINAL_DRAIN_SECONDS`），每步尽量解码，有新文本就作为部分结果发出，最后 `input_finished()` 并发出 `final=True`。如果 4.0 秒内没有 final，控制器才把当前 raw 当作最终文本继续收尾。收尾期间重复按切换键不再强制跳过；继续输入/点击或焦点离开仍会触发安全冻结。
 - 不用 VAD/自动端点判定“用户说完”；用户通过切换键或松开长按键明确结束。
 - 模型加载与预热（解码 0.25 秒静音）在后台任务中完成，避免第一次热键才加载。
 
@@ -211,5 +211,16 @@
 - **配置字段**：AppConfig 新增 `asr_source`、`asr_model_path`、`asr_service_url`、`asr_service_model`、`asr_download_url` 与 `llm_source`、`llm_model_path`、`llm_service_model`、`llm_download_url`；外部修正服务复用原 `external_llm_url`。缺省来源是 local，两个下载地址默认由模型规格生成；旧配置有 external_llm_url 且没有 llm_source 时迁移为 service。来源不是 service 时，录入的服务 URL 仍保留但不使用。
 - **本地模型**：本地识别可指定 sherpa-onnx 模型目录，`resolve_asr_paths` 会查找 tokens.txt、encoder*.onnx、decoder*.onnx、joiner*.onnx（默认安装路径仍优先使用原固定文件名）。本地修正可指定 GGUF 文件，`LlamaServerManager.ensure_running(model_path=...)` 以该文件启动；模型路径变化时在锁内停止旧进程并重启。路径不存在会明确显示错误，不自动改用默认文件。
 - **下载**：默认 URL 继续使用带固定 SHA-256 的 ModelInstaller；自定义 `asr_download_url` 可为含四个固定文件名的目录基址（末尾带 /）或 .zip/.tar.bz2/.tar.gz/.tar.xz 压缩包，安全解压并定位模型目录；自定义 `llm_download_url` 必须是 .gguf 直链，存到 models/llm/custom/<url-hash>-<name>。自定义下载不校验固定哈希，只验证 HTTP 成功与 Content-Length（并拒绝过小 GGUF）；下载完成后自动保存模型路径并重新载入。用户显式点击下载，运行中的识别不会临时联网。
-- **服务地址**：识别服务走 `src/yuliu/asr_service.py`，向 OpenAI 兼容的 /v1/audio/transcriptions 发送当前累计音频（16 kHz mono WAV，multipart），约每 0.8 秒提交一次并在停止时发最终请求；加载时先用 0.12 秒静音做探测，子进程单次请求超时 1.8 秒，处于控制器 2.2 秒最终等待窗口内。它是伪流式（partial 由重复请求更新），不是 token 级流式。修正服务复用 OpenAI 兼容的 /v1/chat/completions 与 /health，模型名由 llm_service_model 指定。API key 仅从 YULIU_ASR_API_KEY / YULIU_LLM_API_KEY 环境变量读取，不写入界面配置。
+- **服务地址**：识别服务走 `src/yuliu/asr_service.py`，向 OpenAI 兼容的 /v1/audio/transcriptions 发送当前累计音频（16 kHz mono WAV，multipart），约每 0.8 秒提交一次并在停止时发最终请求；加载时先用 0.12 秒静音做探测，子进程单次请求超时 1.8 秒，处于控制器 4.0 秒最终等待窗口内。它是伪流式（partial 由重复请求更新），不是 token 级流式。修正服务复用 OpenAI 兼容的 /v1/chat/completions；就绪探测带 YULIU_LLM_API_KEY 先试 /health，失败再回退 `/v1/models`，模型名由 llm_service_model 指定。API key 仅从 YULIU_ASR_API_KEY / YULIU_LLM_API_KEY 环境变量读取，不写入界面配置。
 - **隐私状态**：默认识别/修正都在本机；只有用户选择服务地址并保存后，对应音频或文字才会发送到该 URL（可以是远端自建服务）。主窗口“网络”摘要会显示当前是否使用服务地址。模型下载 URL 只在用户点击下载时访问。
+
+## 11. 停止收尾与快捷键冲突检测（2026-12-26）
+
+- **尾音截断根因**：旧 AsrWorker 只在停止后补 0.24 秒静音。用真实 480 ms 模型把 zh_daily.wav 截短 0.2–1.0 秒再送入时，0.24 秒尾静音会丢句尾字：截短 1.0 秒时只得到“带上水和”，尾静音加到 1.2–1.5 秒才得到“…带上水和雨伞”。1.5 秒与 2.5 秒尾静音在 zh_daily、mixed 的 15 个切点结果一致。
+- **收尾行为**：worker 在收到哨兵后把尾静音按 100 ms 步进喂入，每步发送变化的部分结果，最后才发 `final=True`；所以停止后文字还能继续补出。控制器的最终 ASR 等待预算从 2.2 秒改为 4.0 秒（`ASR_FINAL_GRACE_SECONDS`），覆盖队列残留、1.5 秒尾音和最终解码；收尾阶段重复 `request_toggle()` 只显示“正在完成最后的识别与修正，请稍候…”，不调用任何 force finish。`shutdown()`、焦点变化、键盘/鼠标活动与写入失败的冻结规则不变。
+- **服务模式**：`ServiceAsrWorker` 仍在停止时对全部累计音频发最终请求；4.0 秒控制器预算给 1.8 秒请求超时之外的常规网络留出余量。服务仍是伪流式（见第 10 节与审查报告）。
+- **ASR 代次**：`_asr_token` 在每次来源刷新时递增；`load_asr` / `install_asr` 的结果带 token。过期加载完成后不写 `_asr` / controller，而是等任务结束重试当前配置，避免从服务切回本地后旧服务结果覆盖。
+- **冲突检测**：新增 `src/yuliu/hotkey_conflicts.py`。`find_hotkey_conflict()` 依次检查：长按键与切换组合重叠（相同、修饰键或普通键）；无修饰键的普通键；常见系统保留组合；Windows 含 Win 键的组合；Windows `RegisterHotKey` 返回 1409（已注册）。捕获完成后与 `hold_enabled` 切换时立刻显示原因，`_collect_config()` 每次保存再次校验并抛出错误，不保存冲突设置；系统级冲突用后立刻 `UnregisterHotKey`。默认 macOS 切换键改为 `cmd+shift+space`，因为 `cmd+alt+space` 是 Finder 搜索。
+- **注入事件过滤**：`HotkeyManager._on_press/_on_release` 接受 pynput 的 injected 布尔值。Windows 的 pynput 1.8+ 会传这个标志：自身合成键直接忽略，真实停止组合/点击不再被 `_suppress_after` 的 0.16 s 窗影响；没有标志的平台仍回退旧窗口。
+- **边界**：Windows 只探测通过 `RegisterHotKey` 注册的占用，看不到其他程序用低层钩子监听的组合；macOS 只查内置常见保留组合，不做注册探测。语流使用 pynput 监听而不消费按键，全局组合可能同时被前台应用收到。上述限制写进 README、产品决定 D21 与项目审查。
+- **审查文档**：[项目审查与改进路线](06-project-review.md) 记录本轮发现、已修复问题以及按优先级排列的后续建议。

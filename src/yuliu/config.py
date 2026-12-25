@@ -11,7 +11,8 @@ from .models import default_asr_download_url, default_llm_download_url
 
 
 def default_toggle_shortcut() -> str:
-    return "cmd+alt+space" if sys.platform == "darwin" else "ctrl+alt+space"
+    # Cmd+Alt+Space is Finder search on macOS; use the less-contended Shift variant.
+    return "cmd+shift+space" if sys.platform == "darwin" else "ctrl+alt+space"
 
 
 @dataclass

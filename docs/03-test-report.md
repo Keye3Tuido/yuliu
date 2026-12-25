@@ -1,6 +1,6 @@
 # 测试与实测报告
 
-测试日期：2026-12-25；配置升级补充测试：2026-12-26（Asia/Shanghai）。测试机：Windows 11（10.0.26200）、AMD Ryzen 9 9900X（12 核 24 线程）、64 GB 内存、显示 3840×2160（Qt 逻辑坐标 1920×1080、DPR 2）。软件：Python 3.14.11、PySide6 6.12.1、sherpa-onnx 2.0.4、llama.cpp b13710、X-ASR 480 ms int8 punct、Qwen3.5 0.8B Instruct Q4_K_M。
+测试日期：2026-12-25；配置升级、停止收尾与冲突检测补充测试：2026-12-26（Asia/Shanghai）。测试机：Windows 11（10.0.26200）、AMD Ryzen 9 9900X（12 核 24 线程）、64 GB 内存、显示 3840×2160（Qt 逻辑坐标 1920×1080、DPR 2）。软件：Python 3.14.11、PySide6 6.12.1、sherpa-onnx 2.0.4、llama.cpp b13710、X-ASR 480 ms int8 punct、Qwen3.5 0.8B Instruct Q4_K_M。
 
 ## 1. 结论
 
@@ -14,7 +14,7 @@
 
     .\.venv\Scripts\python.exe -m pytest -o addopts='' tests -q
 
-结果：**54 passed**（2026-12-26 配置升级后的最近一次全量运行，约 7.5 秒；v0.1 时为 41 项）。覆盖：
+结果：**65 passed**（2026-12-26 停止收尾与冲突检测后的最近一次全量运行，约 8.2 秒；v0.1 时为 41 项）。覆盖：
 
 - 稳定前缀、请求范围按短语标点吸附、24 字符无标点阈值、修订导致旧映射失效与 fallback；
 - 最小差异编辑、UTF-16 代理对、80 次退格上限；
@@ -26,7 +26,9 @@
 - 自启：后台启动命令、macOS LaunchAgent plist 写入/移除（不调用 launchctl 的单元测试）、Windows 隔离注册表键的写入/读取/删除；
 - 模型来源：自定义 ASR 目录基址/压缩包下载与解压、encoder/decoder/joiner 文件名发现、自定义 GGUF 下载与扩展名校验、下载 URL 校验；
 - ASR 服务：OpenAI 兼容 multipart WAV 请求、模型字段、健康探测、部分结果与最终结果事件；
-- 配置迁移：旧的 external_llm_url 自动选择 llm_source=service；快捷键捕获模式下全局热键被暂停并清空按下状态。
+- 配置迁移：旧的 external_llm_url 自动选择 llm_source=service；快捷键捕获模式下全局热键被暂停并清空按下状态；
+- 快捷键冲突：切换键/长按键重叠、修饰键冲突、无修饰键普通键、系统保留组合；Windows 真实 RegisterHotKey 已注册冲突；
+- 停止收尾：重复停止不跳过收尾、4.0 秒最终 ASR 宽限、停止后最终修正、ASR 1.5 秒尾静音的分步部分结果与最终事件。
 
 ## 3. 识别性能（X-ASR 480 ms int8）
 
@@ -38,7 +40,7 @@
 | 9.1 s 音频离线处理 | 0.366 s，RTF **0.0403**（约 24.8 倍实时） |
 | 实时喂入时首个部分结果 | 1.518 s（TTS 首次非静音在 0.14 s，故从发声起约 1.38 s） |
 | 部分结果更新 | 共 15 次，约每 0.48–0.50 s 一次；模型解码计算紧跟输入，额外解码延迟很低 |
-| 最后一块音频结束到最终 raw | 0.019 s（不含静音收尾等待；实时流程中另有约 0.24 s 尾静音输入） |
+| 最后一块音频结束到最终 raw | 0.019 s（旧 0.24 s 尾静音时的测量；2026-12-26 改为 1.5 s 尾静音，见第 12 节） |
 | 示例 raw | 嗯， 我们明天上午十点在会议室讨论这个项目， 请把第三季度的预算发给小王 |
 
 X-ASR 在 480 ms 分块、100 ms 音频块下，首个部分结果约为发声后 1.3–1.5 s；把它描述为“端到端 480 ms”是不准确的。部分结果更新节奏主要受 480 ms 分块与当前句子上下文影响。语流先上屏、再修正，不会把 LLM 延迟加到原始识别链路上。
@@ -117,7 +119,7 @@ PyInstaller 6.22.3 的 Windows onedir 构建成功（dist/Yuliu，约 193 MB）�
 - 语料：15 条本地 TTS（3 条原有 + 12 条新增，含中英混说、数字与长句）；每档 481 个去标点归一化参考字符；另做 10 dB、5 dB 加性白噪声。TTS 小样本不是公开验证集。
 - 480 ms：干净/10 dB/5 dB CER 为 **0.83% / 2.08% / 4.37%**；960 ms 在 0.24 s 尾静音时丢句尾，CER 2.91% / 3.95% / 6.65%。
 - 960 ms 把尾部静音加到 1.5 s 后 CER 为 1.04% / 2.08% / 4.78%，没有优于 480 ms；实时样例首部分结果 2.02 / 1.12 / 2.02 s，而 480 ms 为 1.52 / 1.12 / 1.52 s。官方公开基准 960 ms 略好，但本任务上换来的延迟代价更大。
-- 结论：不换 ASR 默认，不新增 960 ms 下载；不需要增加尾静音预算。
+- 结论：不换 ASR 默认，不新增 960 ms 下载。当时认为 480 ms 不需要增加尾静音预算；2026-12-26 的句尾切点实验发现截短语音时 0.24 s 同样会丢句尾字（见第 12 节），因此保持默认模型，但把停止后的尾静音统一提高到 1.5 s。
 
 ### 9.2 LLM：0.8B Q4、0.8B Q8、2B Q4
 
@@ -173,3 +175,22 @@ PyInstaller 6.22.3 的 Windows onedir 构建成功（dist/Yuliu，约 193 MB）�
   - ServiceAsr 的 worker 在 0.2 秒音频后发出 (部分文本, final=False)，追加音频并停止后发出 (完整识别文本, final=True)，证明是真正的部分→最终更新。
   - 再切回本地模型并分别填入实际 ASR 目录与 GGUF 文件地址：两者 ready；`StreamingAsr.model_dir` 与 `LlamaServerManager._active_model` 精确等于选择的路径，配置文件保存这两个路径。
 - **范围与限制**：服务协议按 OpenAI 兼容接口实测，未测试远端商业服务或其他自定义协议；ASR 服务额外延迟/质量取决于所选服务，尚未形成生产基准；自定义下载只校验 HTTP 成功与 Content-Length，不具固定 SHA-256，需要用户信任来源；自定义 ASR 目录需包含 tokens.txt 与 encoder/decoder/joiner ONNX 文件。
+
+## 12. 停止收尾与快捷键冲突（2026-12-26）
+
+- 全量 pytest：**65 passed**（约 8.2 秒；上一轮 54 项，新增 11 项）。新增 `tests/test_hotkey_conflicts.py`（3 项）、3 项 controller 测试（重复停止、最终 ASR 宽限、停止后最终修正）、2 项 `tests/test_asr_drain.py`（尾静音步进、worker 在 final 前发新增部分结果）与 2 项 `tests/test_hotkeys.py`（injected 过滤与点击）。
+- **尾音截断的真实模型对照**（离屏，不显示窗口；X-ASR 480 ms int8）：
+  - 用 `zh_daily.wav`（8.245 s）裁掉最后 0.2/0.3/0.4/0.5/0.7/1.0 s 再离线解码。旧 0.24 s 尾静音在多个切点丢句尾：例如裁掉 1.0 s 时，0.24 s 尾音只到“…带上水和”，1.2–1.5 s 尾音才得到“…带上水和雨伞”。
+  - 对 `zh_daily.wav` 与 `mixed.wav` 各 15 个切点（裁掉 0.1–1.5 s）比较：1.5 s 与 2.5 s 尾静音的最终文本全部一致。小规模 TTS 语料，不代表所有口音或所有模型。
+  - 用真实 `AsrWorker`：裁掉 0.5 s / 1.0 s 的音频排队后发哨兵，worker 以 100 ms 步进喂尾静音并逐步发部分结果；两个切点的最终文本都包含完整“带上水和雨伞”，哨兵到 final 的墙钟约 0.27 s（尾音是离线批量喂入，不是实时等待 1.5 s）。
+  - 控制器级离屏回归：裁掉最后 1 s 后停止并立即再按一次切换键，状态保持 finalizing（没有强制结束）；最终状态 idle，输入文本补全“带上水和雨伞”。本轮用真实 ASR、假输入字段，没有注入真实前台。
+  - 预算是 1.5 s（`FINAL_DRAIN_SECONDS`）与最终 ASR 宽限 4.0 s（`ASR_FINAL_GRACE_SECONDS`）；单元测试验证 3.9 s 仍等待、4.1 s 才走保底。最终修正超时未放宽。
+- **快捷键冲突**（Qt offscreen + QTest 直接给按钮发按键，没有动真实全局键盘）：
+  - 内建规则：默认 Ctrl+Alt+Space / F8 无冲突；切换键 F8 与长按键 F8 报“相同”；切换键含长按键 F8 报重叠；长按键是切换修饰键报冲突；无修饰键的 A 报“正常键盘”；Alt+Tab 报系统保留；Windows 上 Win 组合被拒绝；禁用长按后相应冲突消失。
+  - Windows 真实 API：先 `RegisterHotKey(None, id, Ctrl+Alt+Shift, F12)`，`find_hotkey_conflict("ctrl+alt+shift+f12", "f8")` 报已被其他程序注册；`UnregisterHotKey` 后返回 None。测试在本进程内完成并立即释放。
+  - MainWindow：捕获 ctrl+alt+f8（与默认长按 F8 重叠）后错误保留可见、`_collect_config()` 抛 ValueError 阻止保存；改成 ctrl+shift+f9 后清空；长按 Ctrl 查到修饰键冲突；用 `RegisterHotKey` 占用 F11 时捕获 Ctrl+Alt+Shift+F11 收到“其他程序注册”提示；取消长按键后错误隐藏。旧快捷键捕获 smoke 仍通过。
+  - 默认 macOS 快捷键从 cmd+alt+space 改为 cmd+shift+space；单元测试确认旧默认会被 macOS 保留列表命中、新默认不会（Windows 上只验证规则，未跑 macOS 真机）。
+- **修正服务就绪**：`check_llm_health()` 现在发送 `YULIU_LLM_API_KEY`，先试 `/health`，失败再用带鉴权的 OpenAI 兼容 `/v1/models`；新单测模拟“/health 503、/v1/models 需 Bearer”的服务器，无 key 为 false、带正确 key 为 true。
+- **注入窗口**：`HotkeyManager._on_press/_on_release` 接受 pynput 1.8+ 的 injected 布尔值；Windows 上注入事件直接忽略，真实停止组合/点击不再被 `_suppress_after` 的 0.16 s 窗吞掉；没有该标志的平台回退原时间窗。新增 2 项单测（注入事件被忽略、窗内真实组合与点击立即可用）；离屏探测确认 pynput 1.8.2 回调能收到 injected 值，未发真实全局键。
+- **ASR 切换竞态**：离屏测试先把识别源切到延迟 1.3 s 的本地回环服务，在旧加载仍运行时立刻切回本地默认；旧 ServiceAsr 完成时 token 已过期，未进入 controller（set_asr 历史无 ServiceAsr），随后自动重载当前配置为 StreamingAsr 并 ready。`load_asr` / `install_asr` 都带代次 token。
+- **限制**：冲突检测看不到低层键盘钩子注册的组合；macOS 只有静态常见组合列表。pynput 监听不会拦截/消费按键，因此前台应用仍可能收到全局组合。全部离屏与回环验证，未使用用户正在运行的实例，也未把测试热键留为注册状态。

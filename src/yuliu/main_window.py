@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
 from . import __version__
 from .config import AppConfig, default_toggle_shortcut
 from .hotkey_capture import ShortcutCaptureButton
+from .hotkey_conflicts import find_hotkey_conflict
 from .hotkeys import format_shortcut, normalize_hold_key, parse_shortcut
 from .model_sources import validate_download_url
 from .models import (
@@ -605,7 +606,7 @@ class MainWindow(QMainWindow):
         form.addWidget(_label("切换快捷键", "fieldLabel"), 0, 0)
         self.toggle_capture = ShortcutCaptureButton("toggle", "ctrl+alt+space")
         form.addWidget(self.toggle_capture, 0, 1)
-        form.addWidget(_label("点击按钮后直接按下组合键（例如 Ctrl+Alt+Space）；Esc 取消。", "tiny", wrap=True), 1, 1)
+        form.addWidget(_label("点击按钮后直接按下组合键（例如 Ctrl+Alt+Space）；Esc 取消。与长按键重叠、缺少修饰键、系统保留或已被占用的组合会提示并阻止保存。", "tiny", wrap=True), 1, 1)
 
         form.addWidget(_label("按住说话", "fieldLabel"), 2, 0)
         hold_row = _hbox(spacing=10)
@@ -636,6 +637,9 @@ class MainWindow(QMainWindow):
         self.hold_capture.capture_state_changed.connect(self.shortcut_capture_changed)
         self.hold_enabled_check.toggled.connect(self.hold_capture.setEnabled)
         self.hold_enabled_check.toggled.connect(lambda enabled: None if enabled else self.hold_capture.cancel_capture())
+        self.toggle_capture.captured.connect(self._on_shortcut_captured)
+        self.hold_capture.captured.connect(self._on_shortcut_captured)
+        self.hold_enabled_check.toggled.connect(self._on_hold_enabled_toggled)
         box.addWidget(trigger_card)
 
         mic_card, mic_box = self._card()
@@ -765,7 +769,7 @@ class MainWindow(QMainWindow):
         elif state == "finalizing":
             set_inline_status(self.state_pill, "● 正在收尾", "info")
             self.state_title.setText("正在收尾…")
-            self.state_desc.setText("正在处理最后几个字与本地修正。焦点离开输入框会立即停止。")
+            self.state_desc.setText("正在排空剩余尾音并完成本地修正，请稍候。焦点离开输入框会立即停止。")
             self.hero_orb.set_mode("finalizing")
         else:
             set_inline_status(self.state_pill, "待命", "neutral")
@@ -1022,10 +1026,15 @@ class MainWindow(QMainWindow):
             self.hold_chip.setEnabled(False)
         self.footer_keys.setText(format_shortcut(toggle_tokens) + (" · " + format_shortcut((hold,)) if cfg.hold_enabled else ""))
         self._update_network_summary(cfg)
+        self._validate_shortcut_conflicts(show=True)
 
     def _collect_config(self) -> AppConfig:
         toggle_tokens = parse_shortcut(self.toggle_capture.value())
         hold = normalize_hold_key(self.hold_capture.value())
+        conflict = find_hotkey_conflict(
+            "+".join(toggle_tokens), hold, hold_enabled=bool(self.hold_enabled_check.isChecked()))
+        if conflict:
+            raise ValueError(conflict)
 
         def service_url(text: str, label: str, required: bool) -> str:
             value = text.strip().rstrip("/")
@@ -1105,6 +1114,30 @@ class MainWindow(QMainWindow):
         self.settings_feedback.setText("已保存")
         self.model_feedback.setText("已保存")
         QTimer.singleShot(2500, lambda: (self.settings_feedback.setText(""), self.model_feedback.setText("")))
+
+    def _shortcut_conflict_message(self) -> str:
+        try:
+            return find_hotkey_conflict(
+                self.toggle_capture.value(), self.hold_capture.value(),
+                hold_enabled=bool(self.hold_enabled_check.isChecked())) or ""
+        except ValueError as exc:
+            return str(exc)
+
+    def _validate_shortcut_conflicts(self, *, show: bool = True) -> bool:
+        message = self._shortcut_conflict_message()
+        if message:
+            if show:
+                self._show_shortcut_error(message)
+            return False
+        if show:
+            self._clear_shortcut_error()
+        return True
+
+    def _on_shortcut_captured(self, *_args) -> None:
+        self._validate_shortcut_conflicts(show=True)
+
+    def _on_hold_enabled_toggled(self, *_args) -> None:
+        self._validate_shortcut_conflicts(show=True)
 
     def _show_shortcut_error(self, message: str) -> None:
         self.shortcut_error.setText(message)

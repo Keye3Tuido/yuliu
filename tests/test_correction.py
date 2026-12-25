@@ -6,7 +6,7 @@ from yuliu.correction import LocalChatCorrector, _completion_url, _preserve_boun
 from yuliu.transcript import CorrectionRequest
 
 
-def _server(response_text, status=200, health=False):
+def _server(response_text, status=200, health=False, health_key=None, models=False):
     captured = {}
 
     class Handler(BaseHTTPRequestHandler):
@@ -14,9 +14,26 @@ def _server(response_text, status=200, health=False):
             return
 
         def do_GET(self):
+            authorization = self.headers.get("Authorization")
             if self.path == "/health":
+                if health_key and authorization != f"Bearer {health_key}":
+                    self.send_response(401)
+                    self.end_headers()
+                    return
                 self.send_response(200 if health else 503)
                 self.end_headers()
+                return
+            if models and self.path == "/v1/models":
+                if health_key and authorization != f"Bearer {health_key}":
+                    self.send_response(401)
+                    self.end_headers()
+                    return
+                body = b'{"data": []}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
                 return
             self.send_response(404)
             self.end_headers()
@@ -96,6 +113,17 @@ def test_health_check():
     finally:
         server.shutdown()
     assert not check_llm_health("http://127.0.0.1:9", 0.2)
+
+
+def test_health_check_uses_bearer_and_models_fallback():
+    server, _ = _server("", health=False, health_key="secret", models=True)
+    try:
+        base = f"http://127.0.0.1:{server.server_port}"
+        assert not check_llm_health(base, 0.5, api_key="")
+        assert check_llm_health(base, 0.5, api_key="secret")
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 def test_boundary_punctuation_is_restored_when_model_drops_it():

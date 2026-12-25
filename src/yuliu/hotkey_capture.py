@@ -188,9 +188,10 @@ class ShortcutCaptureButton(QPushButton):
             pass
         if accepted and spec is not None:
             self._spec = spec
-            self.captured.emit(spec)
         self._refresh_text()
         self.capture_state_changed.emit(False)
+        if accepted and spec is not None:
+            self.captured.emit(spec)
 
     def focusOutEvent(self, event) -> None:  # noqa: N802 - Qt API
         if self._recording:
