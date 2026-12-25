@@ -167,7 +167,7 @@ macOS（还需 Xcode Command Line Tools；首次录音/控制其他应用时需�
 
 仓库的 [Yuliu.spec](Yuliu.spec) 已用 PyInstaller 6.22.3 重建为 v0.2.0：执行 `pyinstaller --noconfirm --clean Yuliu.spec` 后得到 `dist/Yuliu/Yuliu.exe`（onedir 约 193 MB，输出目录被 .gitignore 忽略）。在 Qt 离屏、禁用热键/托盘的条件下启动该 exe，日志确认 `app_start version=0.2.0`、ASR 与本地 Qwen 修正服务均成功载入。模型不随包提供，仍由应用内首次下载。macOS 的 [.app spec](packaging/yuliu_macos.spec) 与 Info.plist 注意事项见 [packaging/README.md](packaging/README.md)，GitHub Actions 发布工作流见 [.github/workflows/release.yml](.github/workflows/release.yml)；macOS 构建尚未真机验证。
 
-**单文件便携版**：`pyinstaller --noconfirm --clean YuliuPortable.spec` 生成 `dist/YuliuPortable.exe`（73.6 MB，onedir 之外的单文件选择）。本机用 Qt 离屏、禁用热键/托盘的独立账户目录实测：约 4.5 秒后日志出现 `app_start version=0.2.0`，ASR 与本地 Qwen 修正服务均启动成功。双击即可启动；首次仍需在界面中下载模型。
+**单文件便携版**：`pyinstaller --noconfirm --clean YuliuPortable.spec` 生成 `dist/YuliuPortable.exe`（73.7 MB，onedir 之外的单文件选择）。本机用 Qt 离屏、禁用热键/托盘的独立账户目录实测：约 4.5 秒后日志出现 `app_start version=0.2.0`，ASR 与本地 Qwen 修正服务均启动成功。双击即可启动；首次仍需在界面中下载模型。
 
 ## 目录
 

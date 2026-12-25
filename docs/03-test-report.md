@@ -212,4 +212,5 @@ PyInstaller 6.22.3 的 Windows onedir 构建成功（dist/Yuliu，约 193 MB）�
   - 服务 URL 与模型名清空 → 回退 http://127.0.0.1:11434/v1 / yuliu-local；/health 200 后 state external；用当前 corrector 调一次 /v1/chat/completions，model_used=True。
   - “其他 LLM URL”：/alt.gguf 提供真实 579615840 字节 Qwen GGUF，卡片 URL 下载到 models/llm/custom/<hash>-alt.gguf；下载完成后 automatic 状态 ready、_llm_manager._active_model 等于该路径、卡片 path 同步。
   - use_model_card("llm", "default") 切回默认：状态 ready，active_model 为默认 Qwen 文件。测试后删除 custom 目录，只保留用户运行中的既有 llama-server。
+- **重建包**：本轮提交后重建 `dist/Yuliu/Yuliu.exe` 与 `dist/YuliuPortable.exe`（73.7 MB）；Qt offscreen、独立临时 home 下两者都记录 app_start、load_asr ok=True、start_llm ok=True；测试只清理了本轮新建的 llama-server/便携进程，用户 01:26 启动的源运行实例未被终止。
 - **范围/限制**：快速回归使用离屏 Qt 和 127.0.0.1 的本地 HTTP 假服务（为验证默认服务地址临时占用 8000/11434，端口当时空闲，测试后关闭）；没有真实外部商业服务、macOS 或真实用户网页测试。默认 URL 未重新公网下载，仅 HEAD 核对 Content-Length + 已有默认模型载入；自定义下载无固定 SHA-256。全局热键与服务的长会话风险仍见审查报告。

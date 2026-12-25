@@ -6,7 +6,7 @@
 
 - 一键启动：Windows 根目录 `Yuliu.cmd`（首次自动建 venv 并安装，之后用 pythonw 无控制台启动）与 macOS `Yuliu.command`；保留源码手动安装路径。
 - 后台与自启：CLI `--background` 不显示主窗口、驻留托盘/菜单栏；设置页新增“启动与后台”：默认关闭的开机自启（Windows 当前用户 Run 键、macOS LaunchAgent）与默认开启的关闭后后台运行；失败回退并提示。
-- 分发：macOS PyInstaller `.app` spec（含麦克风用途声明、LSUIElement 菜单栏模式与图标）；GitHub Actions 双平台发布工作流（tag 触发 Windows 单文件 exe 与 macOS `.app` zip 产物）；Windows onedir 与单文件便携版（`YuliuPortable.exe`，73.6 MB）已重建并做离屏冒烟。
+- 分发：macOS PyInstaller `.app` spec（含麦克风用途声明、LSUIElement 菜单栏模式与图标）；GitHub Actions 双平台发布工作流（tag 触发 Windows 单文件 exe 与 macOS `.app` zip 产物）；Windows onedir 与单文件便携版（`YuliuPortable.exe`，73.7 MB）已重建并做离屏冒烟。
 - 决策记录：ADR 0002 比较 Handy（MIT）、VoiceInk（GPL-3.0）、Vibe XASR 与自研；决定不 fork、继续 MIT 语流，并说明 X-ASR 480 ms + Qwen3.5 0.8B + 可选外部更大本地模型的选型。
 - 配置体验：设置页快捷键改为点击后按键捕获（切换键/长按键，录入期间暂停全局热键）；识别与修正均可配置下载 URL、本地模型目录/GGUF 或 OpenAI 兼容服务地址，默认 URL 预填。新增 `model_sources.py`、`asr_service.py`、`hotkey_capture.py` 及配置迁移。
 - 停止收尾：修复句中断点时 0.24 秒尾静音丢字；ASR worker 以 1.5 秒尾静音分步补出尾部文字，最终 ASR 宽限改为 4.0 秒，收尾中重复按切换键只提示、不再丢弃待处理文字。
