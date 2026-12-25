@@ -32,6 +32,10 @@ class AppConfig:
     llm_model_path: str = ""
     llm_service_model: str = "yuliu-local"
     llm_download_url: str = field(default_factory=default_llm_download_url)
+    asr_cards: list[dict[str, str]] = field(default_factory=list)
+    llm_cards: list[dict[str, str]] = field(default_factory=list)
+    asr_card_id: str = "default"
+    llm_card_id: str = "default"
     asr_num_threads: int = 2
     stable_hold_ms: int = 180
     min_correction_chars: int = 24
@@ -52,6 +56,11 @@ class AppConfig:
         allowed = {f.name: f for f in fields(cls)}
         for name, value in raw.items():
             if name not in allowed:
+                continue
+            if name in ("asr_cards", "llm_cards"):
+                if isinstance(value, list):
+                    from .model_cards import normalize_cards
+                    setattr(cfg, name, normalize_cards("asr" if name == "asr_cards" else "llm", value))
                 continue
             if name == "microphone":
                 if value is None:
@@ -86,6 +95,26 @@ class AppConfig:
         cfg.llm_service_model = cfg.llm_service_model.strip() or "yuliu-local"
         cfg.asr_download_url = cfg.asr_download_url.strip() or default_asr_download_url()
         cfg.llm_download_url = cfg.llm_download_url.strip() or default_llm_download_url()
+        from .model_cards import default_service_url, migrate_legacy_card
+        if cfg.asr_source == "service" and not cfg.asr_service_url:
+            cfg.asr_service_url = default_service_url("asr")
+        if cfg.llm_source == "service" and not cfg.external_llm_url:
+            cfg.external_llm_url = default_service_url("llm")
+        if not isinstance(raw.get("asr_card_id"), str) or not raw.get("asr_card_id"):
+            cfg = migrate_legacy_card("asr", cfg)
+        if not isinstance(raw.get("llm_card_id"), str) or not raw.get("llm_card_id"):
+            cfg = migrate_legacy_card("llm", cfg)
+        if cfg.asr_card_id != "default" and not any(c.get("id") == cfg.asr_card_id for c in cfg.asr_cards):
+            cfg = migrate_legacy_card("asr", cfg)
+        if cfg.llm_card_id != "default" and not any(c.get("id") == cfg.llm_card_id for c in cfg.llm_cards):
+            cfg = migrate_legacy_card("llm", cfg)
+        from .model_cards import default_download_url
+        if cfg.asr_card_id == "default" and (cfg.asr_source == "service" or cfg.asr_model_path
+                or cfg.asr_download_url != default_download_url("asr")):
+            cfg = migrate_legacy_card("asr", cfg)
+        if cfg.llm_card_id == "default" and (cfg.llm_source == "service" or cfg.llm_model_path
+                or cfg.llm_download_url != default_download_url("llm")):
+            cfg = migrate_legacy_card("llm", cfg)
         cfg.asr_num_threads = max(1, min(8, cfg.asr_num_threads))
         cfg.stable_hold_ms = max(80, min(800, cfg.stable_hold_ms))
         cfg.min_correction_chars = max(2, min(80, cfg.min_correction_chars))

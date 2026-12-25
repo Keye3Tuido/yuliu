@@ -48,7 +48,7 @@ Status: maintained by cleararch. Sections 1-3 are regenerated from the code on e
 | BND-04 | measure | info | main holds 0 types and 1 branches |
 | BND-05 | measure | info | 0 partial boundaries (interface and its only implementations in one component) |
 | TST-01 | auto | pass | production code does not depend on tests |
-| TST-02 | measure | info | 0 test files exercise inner layers directly, 12 go through outer layers |
+| TST-02 | measure | info | 0 test files exercise inner layers directly, 13 go through outer layers |
 | TST-03 | measure | info | 0 test references to component internals, 0 tests coupled to 8 or more production files |
 | TST-04 | auto | pass | no test-support code inside production components |
 | TST-05 | measure | info | 0 inner components have no tests; 0 platform ties in inner layers |
@@ -139,7 +139,7 @@ release metadata: CHANGELOG.md, pyproject.toml
   "cross_component_co_changes": 18,
   "files_per_component": {
     "packaging": 1,
-    "src-yuliu": 24,
+    "src-yuliu": 26,
     "src-yuliu-system": 4
   }
 }
@@ -152,8 +152,8 @@ stability and abstractness per component
 ```json
 {
   "src-yuliu": {
-    "A": 0.023,
-    "D": 0.227,
+    "A": 0.022,
+    "D": 0.228,
     "I": 0.75,
     "layer": "frameworks"
   },
@@ -172,7 +172,7 @@ D mean 0.57, variance 0.12
 
 ```json
 {
-  "mean": 0.572,
+  "mean": 0.573,
   "outliers": [],
   "variance": 0.119
 }
@@ -251,13 +251,13 @@ main holds 0 types and 1 branches
 
 ### TST-02
 
-0 test files exercise inner layers directly, 12 go through outer layers
+0 test files exercise inner layers directly, 13 go through outer layers
 
 ```json
 {
-  "test_files": 12,
+  "test_files": 13,
   "test_only_inner_layers": 0,
-  "tests_through_outer_layers": 12
+  "tests_through_outer_layers": 13
 }
 ```
 - To decide: Do business-rule tests call use cases directly, without UI, database or framework?
@@ -434,3 +434,4 @@ decoupling mode: source-level (one deployable)
 - **CMP-01** (2026-12-25, lead-agent): 通过（v0.2 复核） Reason: 本次新增的 autostart.py 只对应当前用户管理登录项这一职责；app.py 负责应用生命周期、后台启动与设置协调；main_window.py 只拥有设置表单与状态展示。首版仍只有终端用户这一类行为者，未把多个行为者的规则合并进同一模块。若以后增加设备管理、团队策略或插件分发等行为者，再按其拆分。
 - **CMP-01** (2026-12-26, lead-agent): 通过（v0.2 配置升级复核） Reason: 仍然是单用户桌面应用的同一类行为者：main_window 只负责设置/模型来源表单的展示与校验，hotkey_capture 负责按键录入控件，model_sources 只负责下载与解压，asr_service 只负责 OpenAI 兼容识别服务适配。新增逻辑按职责拆成独立模块，没有把多个行为者的规则合并进一个类。若以后增加团队策略、插件分发或托管服务管理，再按行为者拆分组件。
 - **CMP-01** (2026-12-26, lead-agent): 通过（v0.2 冲突检测/收尾修复复核） Reason: 仍是同一类使用者（单个桌面用户）的应用。新增的 hotkey_conflicts 只有纯规则与系统占用探测，asr.py 的 drain 与 controller 的 token 逻辑都属于现有识别/会话组件；main_window 新增的是同一设置表单的冲突提示，不是新行为者。app.py / main_window.py 变大已在 docs/06 作为 P3 可维护性改善列出，但不构成本轮架构阻塞。
+- **CMP-01** (2026-12-26, lead-agent): 通过（模型卡片双窗口复核） Reason: 仍是单个桌面用户的行为。model_cards 是纯数据/映射，model_windows 与 main_window 是同一用户界面的不同窗口视图，没有把多个行为者或访问策略混在一起。app.py 的卡操作方法只是把已有模型生命周期操作接到窗口事件；app 约 50 个方法、main_window 约 46 个方法，虽仍偏大，但已把模型配置 UI 分开。将下载任务/presenter 继续从 app 拆出已列入 docs/06 的 P3，不构成本轮阻塞。

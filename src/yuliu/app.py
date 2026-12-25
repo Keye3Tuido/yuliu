@@ -30,6 +30,10 @@ from .local_llm import (
     runtime_spec,
 )
 from .main_window import MainWindow
+from .model_cards import (
+    active_card, apply_card, default_card, download_target_path, downloaded_model_options,
+    new_card_id, normalize_card,
+)
 from .model_sources import (
     custom_asr_destination,
     custom_llm_destination,
@@ -146,6 +150,7 @@ class YuliuApp(QObject):
         )
         self.overlay = FloatingOverlay(self.controller)
         self.window = MainWindow(self.config, self.paths)
+        self._model_windows: dict[str, object] = {}
         self.tasks = TaskRunner(self)
         self.tray: QSystemTrayIcon | None = None
 
@@ -164,6 +169,9 @@ class YuliuApp(QObject):
         self.window.hidden_to_tray.connect(self._on_hidden_to_tray)
         self.window.close_to_quit.connect(self.quit_app)
         self.window.shortcut_capture_changed.connect(self._hotkeys.set_capture_mode)
+        self.window.open_asr_models_requested.connect(lambda: self.open_model_window("asr"))
+        self.window.open_llm_models_requested.connect(lambda: self.open_model_window("llm"))
+        self.window.model_state_changed.connect(lambda _kind: self._refresh_model_windows())
         self.tasks.progress.connect(self._on_task_progress)
         self.tasks.done.connect(self._on_task_done)
         self.controller.notice.connect(self._on_notice)
@@ -285,6 +293,11 @@ class YuliuApp(QObject):
             self._llm_manager.stop()
         except Exception:
             pass
+        for window in list(self._model_windows.values()):
+            try:
+                window.hide()
+            except Exception:
+                pass
         if self.tray is not None:
             try:
                 self.tray.hide()
@@ -466,6 +479,7 @@ class YuliuApp(QObject):
             return
         message = str(payload) if payload is not None else ""
         logger.info("task_finished key=%s ok=%s", key, ok)
+        self._refresh_model_windows()
         if key == "load_asr":
             token, result = (payload if isinstance(payload, tuple) and len(payload) == 2
                              else (-1, payload))
@@ -506,6 +520,7 @@ class YuliuApp(QObject):
                 self._asr_error = False
                 if isinstance(result, str) and result:
                     self.config = replace(self.config, asr_source="local", asr_model_path=result)
+                    self.config = self._sync_active_card_path(self.config, "asr", result)
                     try:
                         self.config_store.save(self.config)
                         self.controller.update_config(self.config)
@@ -528,6 +543,7 @@ class YuliuApp(QObject):
             if ok:
                 if isinstance(payload, str) and payload:
                     self.config = replace(self.config, llm_source="local", llm_model_path=payload)
+                    self.config = self._sync_active_card_path(self.config, "llm", payload)
                     try:
                         self.config_store.save(self.config)
                         self.controller.update_config(self.config)
@@ -693,6 +709,141 @@ class YuliuApp(QObject):
 
         self.tasks.run(f"install_llm:{token}", work)
 
+    # -- model card windows --------------------------------------------
+    def open_model_window(self, kind: str) -> None:
+        if kind not in ("asr", "llm"):
+            return
+        from .model_windows import ModelCardsWindow
+        window = self._model_windows.get(kind)
+        if window is None:
+            window = ModelCardsWindow(kind, self)
+            self._model_windows[kind] = window
+        window.refresh()
+        window.show()
+        if self.qt_app.platformName() != "offscreen":
+            window.raise_()
+            window.activateWindow()
+
+    def model_window_cards(self, kind: str) -> list[dict]:
+        cards = [default_card(kind)]
+        cards.extend(c for c in getattr(self.config, f"{kind}_cards") if c.get("id") != "default")
+        return cards
+
+    def active_model_card_id(self, kind: str) -> str:
+        return active_card(kind, self.config)["id"]
+
+    def model_window_status(self, kind: str) -> tuple[str, str]:
+        if kind == "asr":
+            return self.window._asr_state, self.window.asr_message_label.text()
+        return self.window._llm_state, self.window.llm_message_label.text()
+
+    def downloaded_model_options(self, kind: str) -> list[dict]:
+        return downloaded_model_options(kind, self.paths.models_dir, self.config)
+
+    def _refresh_model_windows(self) -> None:
+        for window in list(self._model_windows.values()):
+            try:
+                window.refresh()
+            except Exception as exc:
+                logger.info("model_window_refresh_failed type=%s", type(exc).__name__)
+
+    def _ensure_active_model(self, kind: str) -> None:
+        if kind == "asr":
+            if self.window._asr_state in ("missing", "error"):
+                self._on_asr_action()
+        elif self.config.correction_enabled and self.window._llm_state in ("missing", "error"):
+            self._on_llm_action()
+
+    def _sync_active_card_path(self, cfg: AppConfig, kind: str, path: str) -> AppConfig:
+        cards_key = f"{kind}_cards"
+        cards = [dict(c) for c in getattr(cfg, cards_key)]
+        active_id = getattr(cfg, f"{kind}_card_id")
+        changed = False
+        for i, card in enumerate(cards):
+            if card.get("id") == active_id and card.get("origin") == "download" and card.get("path") != path:
+                card["path"] = path
+                cards[i] = card
+                changed = True
+        return replace(cfg, **{cards_key: cards}) if changed else cfg
+
+    def model_download_target(self, kind: str, url: str) -> str:
+        try:
+            path = download_target_path(kind, url, self.paths.models_dir)
+        except Exception:
+            return ""
+        ready = path.is_dir() if kind == "asr" else path.is_file()
+        return str(path) if ready else ""
+
+    def _fill_download_card_path(self, kind: str, card: dict) -> None:
+        if card.get("origin") == "download" and not card.get("path"):
+            target = self.model_download_target(kind, card.get("url", ""))
+            if target:
+                card["path"] = target
+
+    def _unique_card_id(self, kind: str, card: dict) -> dict:
+        cards = getattr(self.config, f"{kind}_cards")
+        used = {c.get("id") for c in cards} | {"default"}
+        cid = card.get("id") or new_card_id()
+        while cid in used:
+            cid = new_card_id()
+        card["id"] = cid
+        return card
+
+    def add_model_card(self, kind: str, card: dict) -> None:
+        normalized = normalize_card(kind, card)
+        if normalized is None:
+            return
+        normalized = self._unique_card_id(kind, normalized)
+        self._fill_download_card_path(kind, normalized)
+        cards = [dict(c) for c in getattr(self.config, f"{kind}_cards")]
+        cards.append(normalized)
+        cfg = replace(self.config, **{f"{kind}_cards": cards})
+        cfg = apply_card(kind, cfg, normalized)
+        self._on_settings_saved(cfg)
+        self._ensure_active_model(kind)
+        self._refresh_model_windows()
+
+    def update_model_card(self, kind: str, card: dict) -> None:
+        normalized = normalize_card(kind, card)
+        if normalized is None:
+            return
+        self._fill_download_card_path(kind, normalized)
+        cards_key = f"{kind}_cards"
+        cards = [dict(c) for c in getattr(self.config, cards_key)]
+        index = next((i for i, c in enumerate(cards) if c.get("id") == normalized.get("id")), None)
+        if index is None:
+            return
+        cards[index] = normalized
+        cfg = replace(self.config, **{cards_key: cards})
+        active_id = active_card(kind, self.config)["id"]
+        if normalized.get("id") == active_id:
+            cfg = apply_card(kind, cfg, normalized)
+            self._on_settings_saved(cfg)
+            self._ensure_active_model(kind)
+        else:
+            self._on_settings_saved(cfg)
+        self._refresh_model_windows()
+
+    def use_model_card(self, kind: str, card_id: str) -> None:
+        card = next((c for c in self.model_window_cards(kind) if c.get("id") == card_id), None)
+        if card is None:
+            return
+        cfg = apply_card(kind, self.config, card)
+        self._on_settings_saved(cfg)
+        self._ensure_active_model(kind)
+        self._refresh_model_windows()
+
+    def delete_model_card(self, kind: str, card_id: str) -> None:
+        if card_id == "default":
+            return
+        cards_key = f"{kind}_cards"
+        cards = [dict(c) for c in getattr(self.config, cards_key) if c.get("id") != card_id]
+        cfg = replace(self.config, **{cards_key: cards})
+        if active_card(kind, self.config)["id"] == card_id:
+            cfg = apply_card(kind, cfg, default_card(kind))
+        self._on_settings_saved(cfg)
+        self._refresh_model_windows()
+
     # -- settings / notices ---------------------------------------------
     def _on_settings_saved(self, cfg: AppConfig) -> None:
         old = self.config
@@ -734,6 +885,7 @@ class YuliuApp(QObject):
             self._refresh_llm()
         elif cfg.correction_enabled and not self.controller._corrector_ready:
             self._refresh_llm()
+        self._refresh_model_windows()
 
     def _on_notice(self, message: str, kind: str) -> None:
         self.window.show_notice(message, kind)

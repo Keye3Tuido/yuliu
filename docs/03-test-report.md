@@ -14,7 +14,7 @@
 
     .\.venv\Scripts\python.exe -m pytest -o addopts='' tests -q
 
-结果：**65 passed**（2026-12-26 停止收尾与冲突检测后的最近一次全量运行，约 8.2 秒；v0.1 时为 41 项）。覆盖：
+结果：**70 passed**（2026-12-26 模型卡片双窗口后的最近一次全量运行，约 8.2 秒；v0.1 时为 41 项）。覆盖：
 
 - 稳定前缀、请求范围按短语标点吸附、24 字符无标点阈值、修订导致旧映射失效与 fallback；
 - 最小差异编辑、UTF-16 代理对、80 次退格上限；
@@ -27,6 +27,7 @@
 - 模型来源：自定义 ASR 目录基址/压缩包下载与解压、encoder/decoder/joiner 文件名发现、自定义 GGUF 下载与扩展名校验、下载 URL 校验；
 - ASR 服务：OpenAI 兼容 multipart WAV 请求、模型字段、健康探测、部分结果与最终结果事件；
 - 配置迁移：旧的 external_llm_url 自动选择 llm_source=service；快捷键捕获模式下全局热键被暂停并清空按下状态；
+- 模型卡片：默认地址回退、卡片应用到旧运行时字段、卡片规范化去重、旧配置迁移、已下载模型发现（见第 13 节）；
 - 快捷键冲突：切换键/长按键重叠、修饰键冲突、无修饰键普通键、系统保留组合；Windows 真实 RegisterHotKey 已注册冲突；
 - 停止收尾：重复停止不跳过收尾、4.0 秒最终 ASR 宽限、停止后最终修正、ASR 1.5 秒尾静音的分步部分结果与最终事件。
 
@@ -178,7 +179,7 @@ PyInstaller 6.22.3 的 Windows onedir 构建成功（dist/Yuliu，约 193 MB）�
 
 ## 12. 停止收尾与快捷键冲突（2026-12-26）
 
-- 全量 pytest：**65 passed**（约 8.2 秒；上一轮 54 项，新增 11 项）。新增 `tests/test_hotkey_conflicts.py`（3 项）、3 项 controller 测试（重复停止、最终 ASR 宽限、停止后最终修正）、2 项 `tests/test_asr_drain.py`（尾静音步进、worker 在 final 前发新增部分结果）与 2 项 `tests/test_hotkeys.py`（injected 过滤与点击）。
+- 全量 pytest（当轮）：**65 passed**（约 8.2 秒；上一轮 54 项，新增 11 项）。新增 `tests/test_hotkey_conflicts.py`（3 项）、3 项 controller 测试（重复停止、最终 ASR 宽限、停止后最终修正）、2 项 `tests/test_asr_drain.py`（尾静音步进、worker 在 final 前发新增部分结果）与 2 项 `tests/test_hotkeys.py`（injected 过滤与点击）。
 - **尾音截断的真实模型对照**（离屏，不显示窗口；X-ASR 480 ms int8）：
   - 用 `zh_daily.wav`（8.245 s）裁掉最后 0.2/0.3/0.4/0.5/0.7/1.0 s 再离线解码。旧 0.24 s 尾静音在多个切点丢句尾：例如裁掉 1.0 s 时，0.24 s 尾音只到“…带上水和”，1.2–1.5 s 尾音才得到“…带上水和雨伞”。
   - 对 `zh_daily.wav` 与 `mixed.wav` 各 15 个切点（裁掉 0.1–1.5 s）比较：1.5 s 与 2.5 s 尾静音的最终文本全部一致。小规模 TTS 语料，不代表所有口音或所有模型。
@@ -194,3 +195,21 @@ PyInstaller 6.22.3 的 Windows onedir 构建成功（dist/Yuliu，约 193 MB）�
 - **注入窗口**：`HotkeyManager._on_press/_on_release` 接受 pynput 1.8+ 的 injected 布尔值；Windows 上注入事件直接忽略，真实停止组合/点击不再被 `_suppress_after` 的 0.16 s 窗吞掉；没有该标志的平台回退原时间窗。新增 2 项单测（注入事件被忽略、窗内真实组合与点击立即可用）；离屏探测确认 pynput 1.8.2 回调能收到 injected 值，未发真实全局键。
 - **ASR 切换竞态**：离屏测试先把识别源切到延迟 1.3 s 的本地回环服务，在旧加载仍运行时立刻切回本地默认；旧 ServiceAsr 完成时 token 已过期，未进入 controller（set_asr 历史无 ServiceAsr），随后自动重载当前配置为 StreamingAsr 并 ready。`load_asr` / `install_asr` 都带代次 token。
 - **限制**：冲突检测看不到低层键盘钩子注册的组合；macOS 只有静态常见组合列表。pynput 监听不会拦截/消费按键，因此前台应用仍可能收到全局组合。全部离屏与回环验证，未使用用户正在运行的实例，也未把测试热键留为注册状态。
+
+## 13. 模型卡片双窗口与替代 URL/服务（2026-12-26）
+
+- 全量 pytest：**70 passed**（8.13 秒；新增 5 项 `tests/test_model_cards.py`）。测试卡片默认地址回退、service/local/download 到运行时字段的映射、重复/非法 id 处理、旧配置迁移、已下载模型发现。
+- **两个窗口**（Qt offscreen，不显示桌面窗口、不抢前台）：YuliuApp.open_model_window("asr") 与 ("llm") 返回两个不同的 ModelCardsWindow 顶层 QWidget，标题分别为“语流 · 语音识别模型”“语流 · 本地纠错模型”；初始各有 1 张默认卡片且标记使用中。主窗口“模型与修正”仅保留两张摘要与“打开…模型窗口”入口。新截图 `models.png、models-asr.png、models-llm.png` 已离屏渲染并检查。
+- **默认值无需输入**：新建卡片对话框默认走“从 URL 下载模型”，识别/修正的下载 URL 分别等于默认模型 URL；切到服务地址时 URL 默认分别为 http://127.0.0.1:8000/v1 与 http://127.0.0.1:11434/v1，模型名默认分别是 whisper-1 与 yuliu-local；清空 URL 后 _collect_card() 仍回退这些默认值。默认 URL 卡片在名称不改、URL 不改的情况下添加成功并保持/进入 ready。默认模型也可直接从已下载模型下拉中选。
+- **默认 URL 可达性**（不重新下载公网文件，只发 HEAD）：默认 ASR 的 tokens/decoder/joiner/encoder 分别返回 Content-Length 58806 / 11309084 / 2581422 / 155278641；默认 LLM 返回 579615840。与已有真实默认模型实际载入 ready 一起验证“默认可接通”。ASR 目录基址本身的 HEAD 返回 0（目录无 Content-Length，属预期）。
+- **已下载模型选择**：在 models/asr/custom/alt-card-model 放置与默认模型同内容的第二份硬链接模型；对话框下拉出现“alt-card-model · 已下载”。选择后添加卡片，StreamingAsr.model_dir 精确等于该目录，状态 ready。
+- **其他识别 URL**：127.0.0.1:8000 上的本地 HTTP 服务器通过 /asr_alt/ 提供真实的四个 X-ASR 模型文件；对话框填该 URL、保存卡片后，下载到 models/asr/custom/<hash>、自动成为当前、StreamingAsr 从该目录载入 ready；卡片 path 与配置一致。
+- **其他识别服务/默认服务地址**：同一回环服务器：
+  - 服务 URL 与模型名都清空时，卡片回退 http://127.0.0.1:8000/v1 / whisper-1，ServiceAsr 探测成功、ready；直接以当前 provider 发送一段音频，最终事件文本为“第三方识别服务文本”。
+  - 另一个服务地址 http://127.0.0.1:8000/alt-v1、服务模型 alt-whisper 添加后 ready，ServiceAsr.model == "alt-whisper"。
+  - 用默认卡片切回本地默认模型为 ready；删除非当前的自定义卡片后列表正确移除。
+- **本地纠错**：默认本地 Qwen 模型 ready（corrector model yuliu-local）。在 127.0.0.1:11434 起回环服务器：
+  - 服务 URL 与模型名清空 → 回退 http://127.0.0.1:11434/v1 / yuliu-local；/health 200 后 state external；用当前 corrector 调一次 /v1/chat/completions，model_used=True。
+  - “其他 LLM URL”：/alt.gguf 提供真实 579615840 字节 Qwen GGUF，卡片 URL 下载到 models/llm/custom/<hash>-alt.gguf；下载完成后 automatic 状态 ready、_llm_manager._active_model 等于该路径、卡片 path 同步。
+  - use_model_card("llm", "default") 切回默认：状态 ready，active_model 为默认 Qwen 文件。测试后删除 custom 目录，只保留用户运行中的既有 llama-server。
+- **范围/限制**：快速回归使用离屏 Qt 和 127.0.0.1 的本地 HTTP 假服务（为验证默认服务地址临时占用 8000/11434，端口当时空闲，测试后关闭）；没有真实外部商业服务、macOS 或真实用户网页测试。默认 URL 未重新公网下载，仅 HEAD 核对 Content-Length + 已有默认模型载入；自定义下载无固定 SHA-256。全局热键与服务的长会话风险仍见审查报告。

@@ -38,7 +38,7 @@
 
 ### P3 — 结构与长期质量
 
-12. **`main_window.py` 约 1,177 行 / 48 个方法，`app.py` 约 749 行。** 权限、模型、设置、下载任务、快捷键捕获在一处；cleararch CMP-01 已按单用户桌面应用复核通过，但继续加设置项会放大回归风险。建议把模型配置表单、下载任务展示、热键设置拆成独立 presenter/controller，`app.py` 只保留服务编排。
+12. **窗口重构后仍有较大的编排面：`main_window.py` 约 982 行，`app.py` 约 932 行，独立出来的 `model_windows.py` 约 495 行、`model_cards.py` 约 272 行。** 模型管理已拆成两个卡片窗口与纯数据模块，方向更清楚；但设置页、下载/模型任务、状态刷新仍在主窗口与 app 中集中。cleararch CMP-01 已按单用户桌面应用复核通过，建议下一步把下载任务与设置页也拆成独立 presenter/controller。
 13. **UI 行为没有进入 pytest。** `tests/` 覆盖核心逻辑，CI 会在 Windows/macOS Python 3.12 上跑 pytest 与 CLI smoke；但快捷键捕获、模型表单、设置保存、悬浮窗等验证目前只在 .test-home 的离屏脚本。建议把关键离屏 smoke 收敛为可复现测试并加入 CI；本次由于不能抢占用户正在运行的实例和前台，只做离屏/回环验证，没有在真实全局键盘上按冲突快捷键。
 14. **发布物未签名/公证，且没有安装器或卸载流程。** 这会让 Windows SmartScreen 与 macOS Gatekeeper 首次运行出现警告；便携 exe 移动位置后自启项也要等下次启动刷新。建议做代码签名/公证、版本化安装包与卸载说明。
 

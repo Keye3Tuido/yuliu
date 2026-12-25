@@ -224,3 +224,12 @@
 - **注入事件过滤**：`HotkeyManager._on_press/_on_release` 接受 pynput 的 injected 布尔值。Windows 的 pynput 1.8+ 会传这个标志：自身合成键直接忽略，真实停止组合/点击不再被 `_suppress_after` 的 0.16 s 窗影响；没有标志的平台仍回退旧窗口。
 - **边界**：Windows 只探测通过 `RegisterHotKey` 注册的占用，看不到其他程序用低层钩子监听的组合；macOS 只查内置常见保留组合，不做注册探测。语流使用 pynput 监听而不消费按键，全局组合可能同时被前台应用收到。上述限制写进 README、产品决定 D21 与项目审查。
 - **审查文档**：[项目审查与改进路线](06-project-review.md) 记录本轮发现、已修复问题以及按优先级排列的后续建议。
+
+## 12. 模型卡片双窗口（2026-12-26）
+
+- **两个独立窗口**：主窗口“模型与修正”页只保留语音识别模型、本地纠错模型两张摘要卡与状态，以及“打开识别模型窗口”“打开本地纠错窗口”按钮。按钮发出请求，由 YuliuApp.open_model_window(kind) 创建各自的 ModelCardsWindow 顶层 QWidget；窗口非模态、可同时打开，关闭即隐藏，App 保留对象复用。
+- **卡片数据**：AppConfig 新增 asr_cards、llm_cards 列表与 asr_card_id、llm_card_id。每张卡片字段为 id、name、origin(local/download/service)、path、url、service_model。默认本地模型用虚拟卡片 id=default，不入列表、不可删除。旧 config 没有卡片字段时，from_dict 会按现有来源字段生成等价卡片并设好 id；运行时的 asr_source/asr_model_path/asr_download_url/asr_service_url/asr_service_model 与 llm_* 字段仍是加载模型的唯一来源，apply_card() 把选中卡片映射到这些字段。
+- **添加卡片**：CardEditorDialog 默认选“从 URL 下载模型”，下载 URL 预填 default_asr_download_url() / default_llm_download_url()；用户可改 URL 与名称。确认后 App 添加并设为当前，再走既有 _on_asr_action() / _on_llm_action() 的下载流程；安装成功回调把实际路径写回当前 download 卡片的 path。下载 URL 为空回退默认 URL。也可选“已下载的模型”（默认模型与 models/asr/custom 目录、models/llm/custom/*.gguf 的发现列表，另有浏览按钮）或“服务地址”。
+- **服务地址默认值**：识别默认 http://127.0.0.1:8000/v1、模型名 whisper-1；修正默认 http://127.0.0.1:11434/v1、模型名 yuliu-local。编辑时各地址字段拥有各自的默认，不会把服务 URL 串到下载 URL 输入框。服务 URL、服务模型名为空都回退各自默认；服务请求仍走第 10 节的 OpenAI 兼容协议与 API key 环境变量。
+- **设为当前/配置/删除**：卡片操作通过 App 的 use/add/update/delete_model_card 修改配置后调用 _on_settings_saved() 保存与刷新；状态改变由 MainWindow.model_state_changed 信号刷新窗口，避免显示旧状态。删除当前卡片时 apply_card(default) 回到默认本地模型；删除非当前只改列表。配置卡片使用同一 CardEditorDialog，可看到已下载模型下拉列表、URL 和默认值。
+- **边界**：默认服务 URL 只是本地约定，仍需对应服务实际运行；自定义 URL 与本地模型的完整性、许可由用户负责。默认卡片/同名本地模型选择在 UI 中可能视觉重复，但路径与列表项可区分。该窗只管理模型/服务，不改快捷键或其他设置。

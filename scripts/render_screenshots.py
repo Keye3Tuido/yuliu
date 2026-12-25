@@ -18,6 +18,8 @@ from PySide6.QtWidgets import QApplication
 from yuliu.audio import list_input_devices
 from yuliu.config import AppConfig
 from yuliu.main_window import MainWindow
+from yuliu.model_cards import default_card, normalize_card
+from yuliu.model_windows import ModelCardsWindow
 from yuliu.overlay import FloatingOverlay, HEIGHT, WIDTH
 from yuliu.paths import AppPaths
 from yuliu.theme import apply_theme, COLORS
@@ -89,6 +91,67 @@ def render_overlay_sheet(out: Path) -> None:
     print("wrote", out / "overlay-states.png")
 
 
+
+class DummyModelApp:
+    """Read-only app facade for rendering the two model manager windows."""
+
+    def __init__(self, kind: str, cards: list[dict], status: str):
+        self.kind = kind
+        self.cards = cards
+        self.status = status
+
+    def model_window_cards(self, _kind):
+        return self.cards
+
+    def active_model_card_id(self, _kind):
+        return "default"
+
+    def model_window_status(self, _kind):
+        return "ready", self.status
+
+    def downloaded_model_options(self, _kind):
+        return [{"value": "", "label": "默认本地模型", "exists": True, "is_default": True}]
+
+    def add_model_card(self, *_args):
+        pass
+
+    def update_model_card(self, *_args):
+        pass
+
+    def use_model_card(self, *_args):
+        pass
+
+    def delete_model_card(self, *_args):
+        pass
+
+
+def render_model_windows(out: Path) -> None:
+    asr_cards = [default_card("asr"),
+                 normalize_card("asr", {"name": "公司识别服务", "origin": "service",
+                                         "url": "http://127.0.0.1:8000/v1", "service_model": "whisper-1"}),
+                 normalize_card("asr", {"name": "自定义流式模型", "origin": "download",
+                                         "url": "https://example.test/asr-streaming.tar.bz2"})]
+    llm_cards = [default_card("llm"),
+                 normalize_card("llm", {"name": "本机 Ollama 修正服务", "origin": "service",
+                                         "url": "http://127.0.0.1:11434/v1", "service_model": "qwen3.5:0.8b"}),
+                 normalize_card("llm", {"name": "其他本地纠错模型", "origin": "download",
+                                         "url": "https://example.test/qwen-other.gguf"})]
+    for kind, cards, status, filename in (
+        ("asr", asr_cards, "流式模型已载入。中英混说会自动识别，识别文字会边听边写入输入框。", "models-asr.png"),
+        ("llm", llm_cards, "本地修正模型已启动。停顿后的稳定片段会被小幅纠正，超时会保留原文。", "models-llm.png"),
+    ):
+        window = ModelCardsWindow(kind, DummyModelApp(kind, cards, status))
+        window.resize(860, 760)
+        window.refresh()
+        window.ensurePolished()
+        window.layout().activate()
+        QCoreApplication.processEvents()
+        pixmap = window.grab()
+        pixmap.save(str(out / filename))
+        print("wrote", out / filename, pixmap.width(), pixmap.height())
+        window.hide()
+
+
 def main() -> None:
     app = QApplication.instance() or QApplication([])
     apply_theme(app)
@@ -105,6 +168,7 @@ def main() -> None:
     render_window(window, 0, "home-listening.png", out, listening=True)
     render_window(window, 1, "models.png", out)
     render_window(window, 2, "settings.png", out)
+    render_model_windows(out)
     render_overlay_sheet(out)
     window.close()
 
