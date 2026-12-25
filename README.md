@@ -6,8 +6,9 @@
 
 [![应用首页](docs/assets/home.png)](docs/assets/home.png)
 
-> **当前版本 v0.2.0 · 状态**
-> - v0.2 新增：Windows / macOS 一键启动脚本、可配置开机自启、关闭窗口后继续后台运行；附双平台 GitHub Actions 发布工作流。
+> **当前版本 v0.3.0 · GitHub Release**
+> - v0.3 新增：语音识别与本地纠错两个独立模型卡片窗口；添加 URL 下载卡片、已下载模型与服务地址切换、所有地址默认值；停止后完整收尾；快捷键冲突检测。
+> - 已包含 v0.2 的 Windows / macOS 一键启动脚本、可配置开机自启、关闭窗口后继续后台运行与双平台发布工作流。
 > - Windows 11：流式识别、Qwen3.5 本地修正、真实 WinUI Notepad 输入与焦点检测已实测（2026-12-25）。
 > - macOS：已实现系统适配、权限流程、运行时下载和打包配置；**还没有 Mac 真机验收**，发布前请按 [macOS 验收清单](docs/04-macos-checklist.md) 执行。
 > - 真实模型、真实 WAV 的离线端到端结果与延迟见 [测试报告](docs/03-test-report.md)。
@@ -165,9 +166,9 @@ macOS（还需 Xcode Command Line Tools；首次录音/控制其他应用时需�
 
 ## 打包后的 Windows 程序（本地验证）
 
-仓库的 [Yuliu.spec](Yuliu.spec) 已用 PyInstaller 6.22.3 重建为 v0.2.0：执行 `pyinstaller --noconfirm --clean Yuliu.spec` 后得到 `dist/Yuliu/Yuliu.exe`（onedir 约 193 MB，输出目录被 .gitignore 忽略）。在 Qt 离屏、禁用热键/托盘的条件下启动该 exe，日志确认 `app_start version=0.2.0`、ASR 与本地 Qwen 修正服务均成功载入。模型不随包提供，仍由应用内首次下载。macOS 的 [.app spec](packaging/yuliu_macos.spec) 与 Info.plist 注意事项见 [packaging/README.md](packaging/README.md)，GitHub Actions 发布工作流见 [.github/workflows/release.yml](.github/workflows/release.yml)；macOS 构建尚未真机验证。
+仓库的 [Yuliu.spec](Yuliu.spec) 已用 PyInstaller 6.22.3 重建为 v0.3.0：执行 `pyinstaller --noconfirm --clean Yuliu.spec` 后得到 `dist/Yuliu/Yuliu.exe`（onedir 约 193 MB，输出目录被 .gitignore 忽略）。在 Qt 离屏、禁用热键/托盘的条件下启动该 exe，日志确认 `app_start version=0.2.0`、ASR 与本地 Qwen 修正服务均成功载入。模型不随包提供，仍由应用内首次下载。macOS 的 [.app spec](packaging/yuliu_macos.spec) 与 Info.plist 注意事项见 [packaging/README.md](packaging/README.md)，GitHub Actions 发布工作流见 [.github/workflows/release.yml](.github/workflows/release.yml)；macOS 构建尚未真机验证。
 
-**单文件便携版**：`pyinstaller --noconfirm --clean YuliuPortable.spec` 生成 `dist/YuliuPortable.exe`（73.7 MB，onedir 之外的单文件选择）。本机用 Qt 离屏、禁用热键/托盘的独立账户目录实测：约 4.5 秒后日志出现 `app_start version=0.2.0`，ASR 与本地 Qwen 修正服务均启动成功。双击即可启动；首次仍需在界面中下载模型。
+**单文件便携版**：`pyinstaller --noconfirm --clean YuliuPortable.spec` 生成 `dist/YuliuPortable.exe`（73.7 MB，onedir 之外的单文件选择）。本机用 Qt 离屏、禁用热键/托盘的独立账户目录实测：约 4.5 秒后日志出现 `app_start version=0.3.0`，ASR 与本地 Qwen 修正服务均启动成功。双击即可启动；首次仍需在界面中下载模型。
 
 ## 目录
 

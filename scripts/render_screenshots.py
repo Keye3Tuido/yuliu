@@ -112,6 +112,9 @@ class DummyModelApp:
     def downloaded_model_options(self, _kind):
         return [{"value": "", "label": "默认本地模型", "exists": True, "is_default": True}]
 
+    def model_download_target(self, _kind, _url):
+        return ""
+
     def add_model_card(self, *_args):
         pass
 

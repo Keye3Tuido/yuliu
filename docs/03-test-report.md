@@ -214,3 +214,10 @@ PyInstaller 6.22.3 的 Windows onedir 构建成功（dist/Yuliu，约 193 MB）�
   - use_model_card("llm", "default") 切回默认：状态 ready，active_model 为默认 Qwen 文件。测试后删除 custom 目录，只保留用户运行中的既有 llama-server。
 - **重建包**：本轮提交后重建 `dist/Yuliu/Yuliu.exe` 与 `dist/YuliuPortable.exe`（73.7 MB）；Qt offscreen、独立临时 home 下两者都记录 app_start、load_asr ok=True、start_llm ok=True；测试只清理了本轮新建的 llama-server/便携进程，用户 01:26 启动的源运行实例未被终止。
 - **范围/限制**：快速回归使用离屏 Qt 和 127.0.0.1 的本地 HTTP 假服务（为验证默认服务地址临时占用 8000/11434，端口当时空闲，测试后关闭）；没有真实外部商业服务、macOS 或真实用户网页测试。默认 URL 未重新公网下载，仅 HEAD 核对 Content-Length + 已有默认模型载入；自定义下载无固定 SHA-256。全局热键与服务的长会话风险仍见审查报告。
+
+## 14. v0.3.0 发布构建与发布流程（2026-12-26）
+
+- 版本从 0.2.0 升为 0.3.0：pyproject.toml、src/yuliu/__init__.py、packaging/yuliu_macos.spec（CFBundleShortVersionString / CFBundleVersion）、README 当前版本、CHANGELOG 同步；`python -m yuliu --version` 输出 `yuliu 0.3.0`。所有离屏截图重新渲染（页脚 v0.3.0）。
+- 全量 pytest：**70 passed**（8.17 秒；版本升级不改逻辑）。修复截图渲染器的 DummyModelApp 缺失 model_download_target，重新生成 home / home-listening / models / settings / models-asr / models-llm / overlay-states。
+- 本地 v0.3.0 构建（PyInstaller 6.22.3，Windows）：`dist/Yuliu/Yuliu.exe` 约 193 MB；`dist/YuliuPortable.exe` 73.7 MB。独立 YULIU_HOME、Qt offscreen、禁用热键/托盘的冒烟日志显示 `app_start version=0.3.0`、`task_finished key=start_llm:1 ok=True`、`task_finished key=load_asr ok=True`；portable 约 4.2 秒就绪（首次解压后）。测试只清理本轮新起 llama-server / portable 进程。
+- GitHub：仓库 Keye3Tuido/yuliu，此前没有 tag 或 release；创建 annotated tag v0.3.0 后由 .github/workflows/release.yml 在 windows-latest 与 macos-14 构建 Yuliu-Windows-x64.exe / Yuliu-macOS-arm64.zip，并由 release job 生成 GitHub Release。Actions 真实结果在发布后补充。

@@ -1,6 +1,6 @@
 # 语流架构与安全边界
 
-本文描述 v0.2.0 的实际实现。产品约定见 [产品定义](00-product.md)，证据与选型见 [先行调研](01-research.md)，模型/fork 决策见 [ADR 0002](adr/0002-fork-and-model-strategy.md)，2026-12-26 的模型复评与提示调整见 [ADR 0003](adr/0003-model-upgrade-recheck.md)。
+本文描述 v0.3.0 的实际实现。产品约定见 [产品定义](00-product.md)，证据与选型见 [先行调研](01-research.md)，模型/fork 决策见 [ADR 0002](adr/0002-fork-and-model-strategy.md)，2026-12-26 的模型复评与提示调整见 [ADR 0003](adr/0003-model-upgrade-recheck.md)。
 
 ## 1. 一页总览
 

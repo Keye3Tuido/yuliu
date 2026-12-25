@@ -73,8 +73,8 @@ app = BUNDLE(
     info_plist={
         "CFBundleDisplayName": "语流",
         "CFBundleName": "Yuliu",
-        "CFBundleShortVersionString": "0.2.0",
-        "CFBundleVersion": "0.2.0",
+        "CFBundleShortVersionString": "0.3.0",
+        "CFBundleVersion": "0.3.0",
         "NSHighResolutionCapable": True,
         "LSMinimumSystemVersion": "13.0",
         "LSUIElement": True,

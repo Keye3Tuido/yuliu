@@ -2,12 +2,12 @@
 
 ## 一键启动（源码）
 
-- **Windows**：双击仓库根目录 `Yuliu.cmd`。首次自动创建 `.venv` 并安装依赖；之后用 venv 的 `pythonw.exe -m yuliu` 启动，不保留控制台窗口。`YULIU_LAUNCHER_CONSOLE=1` 可强制使用有控制台的 python.exe（诊断用），`cmd /c "set YULIU_LAUNCHER_CONSOLE=1&& Yuliu.cmd --version"` 应输出 `yuliu 0.2.0`。
+- **Windows**：双击仓库根目录 `Yuliu.cmd`。首次自动创建 `.venv` 并安装依赖；之后用 venv 的 `pythonw.exe -m yuliu` 启动，不保留控制台窗口。`YULIU_LAUNCHER_CONSOLE=1` 可强制使用有控制台的 python.exe（诊断用），`cmd /c "set YULIU_LAUNCHER_CONSOLE=1&& Yuliu.cmd --version"` 应输出 `yuliu 0.3.0`。
 - **macOS**：双击 `Yuliu.command`（Git 索引保留了 100755 可执行位）。首次自动安装依赖；它会打开终端并 `exec` 到桌面应用。发布包的 `Yuliu.app` 是更接近普通桌面应用的入口。
 - **后台**：`python -m yuliu --background` 启动后不显示主窗口，驻留托盘（Windows）/ 菜单栏（macOS）；没有托盘时退回显示窗口，避免假后台。
 - **自启**：设置 → “启动与后台”可勾选开机自启，默认关闭。Windows 写 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `Yuliu` 值，macOS 写 `~/Library/LaunchAgents/io.yuliu.app.autostart.plist` 并调用 `launchctl bootstrap`；命令来自当前运行时，带 `--background`。无需管理员权限。关闭主窗口是否继续后台运行由“关闭主窗口后继续在后台运行”复选框决定（有托盘时默认开启）。
 
-## Windows（v0.2 已本地重建并冒烟）
+## Windows（v0.3 已本地重建并冒烟）
 
     .\.venv\Scripts\python.exe -m pip install pyinstaller
     .\.venv\Scripts\pyinstaller.exe --noconfirm --clean Yuliu.spec
@@ -18,7 +18,7 @@
 
     .\.venv\Scripts\pyinstaller.exe --noconfirm --clean YuliuPortable.spec
 
-生成 `dist/YuliuPortable.exe`（约 73.6 MB，PyInstaller onefile）。冒烟：在独立 YULIU_HOME、Qt offscreen、禁用热键/托盘下启动，约 4.5 秒内日志出现 `app_start version=0.2.0`、`task_finished key=load_asr ok=True` 与 `task_finished key=start_llm:1 ok=True`。单文件首次启动需先解压到临时目录，所以比 onedir 启动略慢；日志、模型与设置仍存用户数据目录。发布工作流已改用这个单文件产物作为 Windows 下载。
+生成 `dist/YuliuPortable.exe`（约 73.7 MB，PyInstaller onefile）。冒烟：在独立 YULIU_HOME、Qt offscreen、禁用热键/托盘下启动，约 4.5 秒内日志出现 `app_start version=0.3.0`、`task_finished key=load_asr ok=True` 与 `task_finished key=start_llm:1 ok=True`。单文件首次启动需先解压到临时目录，所以比 onedir 启动略慢；日志、模型与设置仍存用户数据目录。发布工作流已改用这个单文件产物作为 Windows 下载。
 
 打包验证方式：设置 Qt offscreen、禁用热键与托盘、独立 YULIU_HOME，在后台启动 `dist/Yuliu/Yuliu.exe`，检查日志确认 ASR 与本地 Qwen 服务装载。没有用该包做真实桌面前台操作。强制结束父进程可能留下只监听回环的 llama-server，正常“退出语流”会在 cleanup 停止它。
 
@@ -33,7 +33,7 @@
 ## GitHub Actions 发布
 
 - `.github/workflows/ci.yml`：Windows 与 macOS 的 Python 3.12 测试。
-- `.github/workflows/release.yml`：手动触发或推送 `v*` 标签时，在 windows-latest / macos-14 上分别构建并上传 `Yuliu-Windows-x64.zip`、`Yuliu-macOS-arm64.zip`；标签触发会创建 GitHub Release 并附上两个 zip（softprops/action-gh-release，需 contents: write）。产物未签名，下载 macOS 包后可能需要在 Finder 中右键打开；正式发布请先签名/公证，并附上第三方许可文本包。
+- `.github/workflows/release.yml`：手动触发或推送 `v*` 标签时，在 windows-latest / macos-14 上分别构建并上传 `Yuliu-Windows-x64.exe`（Windows 单文件）与 `Yuliu-macOS-arm64.zip`（macOS .app）；标签触发会创建 GitHub Release 并附上这两个产物（softprops/action-gh-release，需 contents: write）。产物未签名，下载 macOS 包后可能需要在 Finder 中右键打开；正式发布请先签名/公证，并附上第三方许可文本包。
 - 工作流新增部分尚未在本机真实 GitHub Actions 上运行；本地已验证 Windows onedir 构建/冒烟与 macOS spec 语法。
 
 ## 运行时与数据位置
