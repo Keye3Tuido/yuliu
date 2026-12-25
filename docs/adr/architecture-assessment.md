@@ -22,7 +22,7 @@ Status: maintained by cleararch. Sections 1-3 are regenerated from the code on e
 | DEP-10 | auto | pass | no framework base classes or annotations inside |
 | DEP-11 | semantic | review | judged per change; see section 4 |
 | CMP-01 | semantic | review | judged per change; see section 4 |
-| CMP-02 | measure | info | not enough commit history to measure change coupling |
+| CMP-02 | measure | info | 0 of 6 frequently co-changing file pairs cross component boundaries |
 | CMP-03 | measure | info | no interface has 8 or more methods |
 | CMP-04 | measure | info | release metadata: CHANGELOG.md, pyproject.toml |
 | CMP-05 | measure | info | 3 components; toward CCP (split by change) |
@@ -90,13 +90,13 @@ inner layers depend on abstractions or entities
 
 ### CMP-02
 
-not enough commit history to measure change coupling
+0 of 6 frequently co-changing file pairs cross component boundaries
 
 ```json
 {
-  "co_changing_pairs": 0,
+  "co_changing_pairs": 6,
   "pairs_across_components": 0,
-  "pairs_within_components": 0,
+  "pairs_within_components": 6,
   "window_days": 90
 }
 ```
@@ -134,7 +134,7 @@ release metadata: CHANGELOG.md, pyproject.toml
 
 ```json
 {
-  "co_changes": 0,
+  "co_changes": 6,
   "components": 3,
   "cross_component_co_changes": 0,
   "files_per_component": {
@@ -375,7 +375,7 @@ change rate per component (boundaries belong between different rates)
 {
   "commits_per_component": {
     "packaging": 1,
-    "src-yuliu": 2
+    "src-yuliu": 3
   },
   "window_days": 90
 }
