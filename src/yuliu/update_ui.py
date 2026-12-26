@@ -8,7 +8,7 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QCheckBox, QMessageBox
 
 from . import __version__, updates
-from .update_install import PendingUpdate, installation, prepare, restart
+from .update_install import PendingUpdate, installation, prepare, restart, storage_error
 
 KEY = "app_upgrade"
 
@@ -76,8 +76,10 @@ class UpdateManager(QObject):
                 return pending
             except updates.UpdateError as exc:
                 return str(exc)
+            except (ValueError, KeyError, TypeError, AttributeError):
+                return "GitHub 更新信息格式异常，请检查代理或稍后重试。"
             except Exception:
-                return "暂时无法完成更新，请检查网络和安装目录，稍后重试。"
+                return "暂时无法完成更新，原版本仍可使用。"
 
         self.host.tasks.run(KEY, work)
 
@@ -135,10 +137,13 @@ class UpdateManager(QObject):
             return
         try:
             restart(update, repair_access=bool(repair and repair.isChecked()))
-        except Exception:
+        except Exception as exc:
             update.discard()
             self.ready = None
-            self.window.set_update_status("无法启动安装，原版未更改。请检查签名与安装目录权限。", "重试")
+            if isinstance(exc, OSError):
+                exc = storage_error(exc)
+            message = str(exc) if isinstance(exc, updates.UpdateError) else "无法启动安装，原版未更改。"
+            self.window.set_update_status(message, "重试")
             return
         self.ready = None  # The detached helper now owns this directory.
         self.host.quit_app()

@@ -31,7 +31,8 @@
 ## 0.4.0 起的发布和更新入口
 
 - [桌面版本](../src/yuliu/__init__.py)由 `MACOS_VERSION` 和 `WINDOWS_VERSION` 分别控制，Mac 包的两个版本字段从前者读取。Python 工程版本不是客户端更新判据。Android 单独维护 [versionName 和 versionCode](../android/app/src/main/AndroidManifest.xml)。
-- 按本次批准的提交，从 `main` 手动运行[桌面工作流](../.github/workflows/release.yml)，勾选 `build_macos`；单独运行 [Android 签名工作流](../.github/workflows/android-sign.yml)。核对运行的 `headSha`。两项工作流都不创建公开版本；等 Android 的 `release` 环境审批和正式签名完成。
+- 按本次批准的提交，从 `main` 手动运行[桌面工作流](../.github/workflows/release.yml)，云端构建 Mac 时勾选 `build_macos`；单独运行 [Android 签名工作流](../.github/workflows/android-sign.yml)。核对运行的 `headSha`。两项工作流都不创建公开版本；等 Android 的 `release` 环境审批和正式签名完成。
+- **本机构建 Mac**：在 Apple Silicon 上使用同一源码和桌面工作流的模型、打包、解压验签步骤，核对架构、两个版本字段及包内资源。桌面任务取消勾选 `build_macos`。通过 `--remote` 预检后以完整提交创建未打标签的草稿，使用本批发布说明，只上传已核验的 `Yuliu-macOS-arm64.zip`。将本机计算的 ZIP SHA-256 填入联合发布的 `local_mac_sha256`。工作流核对提交、草稿唯一附件及下载摘要，再补齐其余四件。若已有额外附件，先查验，不重复上传。
 - 逐一核验来源、签名、包内版本、架构与许可证。将 `Yuliu-macOS-arm64.zip`、`Yuliu-Windows-x64.exe`、`Yuliu-Android-v<版本>-arm64.apk` 放到同一暂存目录。Android 正式 APK 不再外套 ZIP；首批切换时提醒 0.4.0 和 0.4.1 用户从发布页手动升级。以下变量代表实际批次、平台版本和已核验的完整源码提交。
 
 ```sh

@@ -3,6 +3,13 @@ package io.yuliu.mobile;
 /** No Android runtime: guard the distinction between permissions, files and live readiness. */
 public final class ModelStateTest {
     public static void main(String[] args) {
+        assert HomeState.READY.pad(false,false)==HomeState.Pad.DISABLED;
+        assert HomeState.READY.pad(true,false)==HomeState.Pad.READY;
+        assert HomeState.LOADING.pad(false,false)==HomeState.Pad.DISABLED;
+        assert HomeState.LISTENING.pad(true,false)==HomeState.Pad.STARTING;
+        assert HomeState.LISTENING.pad(true,true)==HomeState.Pad.RECORDING;
+        assert HomeState.FINISHING.pad(true,false)==HomeState.Pad.FINISHING;
+        assert HomeState.FINISHING.pad(false,false)==HomeState.Pad.FINISHING;
         for (HomeState stage : new HomeState[]{null,HomeState.LOADING,HomeState.LISTENING,HomeState.FINISHING,HomeState.READY}) {
             HomeState.Input connected=HomeState.Input.CONNECTED;
             HomeState state=HomeState.resolve(false,false,connected,true,true,true,true,false,stage);

@@ -31,21 +31,17 @@ final class ModelLibrary {
     JSONObject spec(String kind) { return manifest.optJSONObject(kind); }
     JSONArray parts(String kind) { return spec(kind).optJSONArray("files"); }
     String selected(String kind) {
-        String fallback=ASR.equals(kind) ? DEFAULT : OFF;
+        String fallback=DEFAULT;
         String id=prefs.getString(kind,fallback);
         // Keep saved cards intact without reactivating an old service.
         if (app instanceof CustomCardProbe || DEFAULT.equals(id) || builtInSpeech(kind,id)) return id;
         return fallback;
     }
-    boolean prepared() { return prefs.getBoolean(PREPARED,false); }
+    boolean prepared() { return prefs.getBoolean(PREPARED,false) && ready(FIX,DEFAULT); }
     void markPrepared() { prefs.edit().putBoolean(PREPARED,true).apply(); }
-    boolean prepareCorrection() {
-        // Old versions left fix=off after the user disabled and removed Qwen.
-        return !prefs.getBoolean(FIX_REMOVED,false) && (!prefs.contains(FIX) || DEFAULT.equals(selected(FIX)));
-    }
     boolean dual() {
         // Older installs stored the primary ID but had no explicit dual preference.
-        return DEFAULT.equals(selected(ASR)) && prefs.getBoolean(DUAL,true);
+        return DEFAULT.equals(selected(ASR)) && prefs.getBoolean(DUAL,false);
     }
     private static boolean builtInSpeech(String kind,String id) {
         return ASR.equals(kind) && (DEFAULT.equals(id) || SENSE.equals(id));
@@ -126,6 +122,7 @@ final class ModelLibrary {
     }
     void selectDual() { select(ASR,DEFAULT,true); }
     private void select(String kind, String id, boolean dual) {
+        if (OFF.equals(id) && !(app instanceof CustomCardProbe)) throw new IllegalArgumentException("本机修正常开");
         if (OFF.equals(id) && !FIX.equals(kind) || !ready(kind,id)) throw new IllegalStateException("模型尚未准备好");
         if (!DEFAULT.equals(id) && !OFF.equals(id) && !builtInSpeech(kind,id) && !kind.equals(get(id).optString("kind"))) throw new IllegalArgumentException("模型类别不符");
         SharedPreferences.Editor edit=prefs.edit().putString(kind,id);

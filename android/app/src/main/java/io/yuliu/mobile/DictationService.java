@@ -82,6 +82,7 @@ public final class DictationService extends Service {
             active.clearCopy();
             active.clearCaption();
             active.pad.fit();
+            active.render();
         }
     }
     void padMoved() {
@@ -330,8 +331,8 @@ public final class DictationService extends Service {
 
     private void render() {
         if (closing || pad == null) return;
-        pad.show(!loaded || (current != null && !press.recording()), press.recording(),
-                status.equals("正在听写"), status.contains("输入框") || status.contains("没有听清")
+        pad.show(homeState(), status.equals("正在听写"),
+                status.contains("输入框") || status.contains("没有听清")
                         || status.contains("失败") || status.contains("麦克风不可用") || status.contains("无法启动麦克风"));
         update();
         String visible = paused ? "锁屏暂停 · 解锁后恢复待命" : status;

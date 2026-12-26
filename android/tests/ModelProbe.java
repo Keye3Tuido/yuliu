@@ -42,7 +42,7 @@ final class ModelProbe {
                     ModelFiles.IO.submit(()->{}).get(180,TimeUnit.SECONDS);
                     ModelLibrary reopened=new ModelLibrary(isolated);
                     check(reopened.prepared() && ModelFiles.running==null,"prepare failed: "+ModelFiles.progress);
-                    check(reopened.dual() && ModelLibrary.OFF.equals(reopened.selected(ModelLibrary.FIX)),"preparation changed defaults");
+                    check(!reopened.dual() && ModelLibrary.DEFAULT.equals(reopened.selected(ModelLibrary.FIX)),"preparation changed defaults");
                     for (int i=0;i<local.parts(ModelLibrary.ASR).length();i++) {
                         File part=local.file(ModelLibrary.ASR,ModelLibrary.DEFAULT,i);
                         check(part.isFile() && part.length()==local.parts(ModelLibrary.ASR).getJSONObject(i).getLong("size"),"missing ASR part");
@@ -51,31 +51,29 @@ final class ModelProbe {
                         check(new File(local.dir(ModelLibrary.ASR,ModelLibrary.SENSE),file).length()>0,"missing SenseVoice part");
                     check(local.ready(ModelLibrary.FIX,ModelLibrary.DEFAULT),"missing Qwen");
                     check(!ModelFiles.prepareOnce(reopened),"repeated extraction");
-                    local.remove(ModelLibrary.FIX,ModelLibrary.DEFAULT);
-                    check(!reopened.prepareCorrection() && !ModelFiles.prepareOnce(reopened),"removed Qwen restored");
-                    check(local.prefs.edit().clear().commit(),"legacy setup");
+                    check(local.file(ModelLibrary.FIX,ModelLibrary.DEFAULT,0).delete(),"remove test weights");
+                    check(local.prefs.edit().putBoolean("fix.removed",true).putString(ModelLibrary.FIX,ModelLibrary.OFF).commit(),"old disabled setting");
+                    check(!reopened.prepared(),"missing Qwen not detected");
                     local.select(ModelLibrary.ASR,ModelLibrary.SENSE);
-                    local.select(ModelLibrary.FIX,ModelLibrary.OFF);
                     check(ModelFiles.prepareOnce(reopened),"legacy preparation");
                     ModelFiles.IO.submit(()->{}).get(180,TimeUnit.SECONDS);
-                    check(local.prepared() && !local.ready(ModelLibrary.FIX,ModelLibrary.DEFAULT),"restored disabled Qwen");
+                    check(local.prepared() && local.ready(ModelLibrary.FIX,ModelLibrary.DEFAULT),"restored disabled Qwen");
                     check(ModelLibrary.SENSE.equals(local.selected(ModelLibrary.ASR)) && !local.dual(),"lost explicit ASR");
                     report.append(" PREPARE_OFFLINE_OK");
                 } else if (action.equals("dual")) {
-                    check(local.dual() && ModelLibrary.OFF.equals(local.selected(ModelLibrary.FIX)),"new defaults");
+                    check(!local.dual() && ModelLibrary.DEFAULT.equals(local.selected(ModelLibrary.FIX)),"new defaults");
                     check(local.prefs.edit().putString(ModelLibrary.ASR,ModelLibrary.DEFAULT).commit(),"old preferences");
-                    check(new ModelLibrary(isolated).dual(),"old default did not adopt dual");
+                    check(!new ModelLibrary(isolated).dual(),"implicit default should use X-ASR");
                     local.select(ModelLibrary.ASR,ModelLibrary.DEFAULT);
-                    local.select(ModelLibrary.FIX,ModelLibrary.OFF);
                     check(!new ModelLibrary(isolated).dual(),"explicit single lost");
                     local.selectDual();
                     check(new ModelLibrary(isolated).dual(),"dual lost");
-                    report.append(" DUAL_DEFAULT_OK");
+                    report.append(" SINGLE_DEFAULT_OK");
                     String hidden=ModelLibrary.fresh();
                     local.save(hidden,new JSONObject().put("endpoint","https://example.invalid/v1"));
                     check(local.prefs.edit().putString(ModelLibrary.ASR,hidden).putString(ModelLibrary.FIX,hidden).commit(),"legacy preferences");
                     ModelLibrary visible=new ModelLibrary(isolated);
-                    check(ModelLibrary.DEFAULT.equals(visible.selected(ModelLibrary.ASR)) && ModelLibrary.OFF.equals(visible.selected(ModelLibrary.FIX)),"hidden card reactivated");
+                    check(ModelLibrary.DEFAULT.equals(visible.selected(ModelLibrary.ASR)) && ModelLibrary.DEFAULT.equals(visible.selected(ModelLibrary.FIX)),"hidden card reactivated");
                     check(!visible.remote(ModelLibrary.ASR) && !visible.remote(ModelLibrary.FIX) && !visible.ids(ModelLibrary.ASR).contains(hidden)
                             && !visible.ids(ModelLibrary.FIX).contains(hidden) && visible.get(hidden).has("endpoint"),"hidden card leaked or removed");
                     report.append(" BUILTIN_ONLY_OK");
@@ -169,10 +167,9 @@ final class ModelProbe {
             }
             check(Proofread.choose("明天10点不去","明天12点去").equals("明天10点不去"),"unsafe edit");
             check(Proofread.choose("你好"," ").equals("你好"),"empty fallback");
-            lib.select(ModelLibrary.FIX,ModelLibrary.OFF);
-            try (Engines single=new Engines(app)) { check(single.finish("原文").equals("原文") && single.attempts==0,"disable"); }
-            finally {lib.select(ModelLibrary.FIX,llm);}
-            report.append(" OFF_OK PASS"); return;
+            try { lib.select(ModelLibrary.FIX,ModelLibrary.OFF); throw new AssertionError("allowed disabling Qwen"); }
+            catch (IllegalArgumentException expected) { check(llm.equals(lib.selected(ModelLibrary.FIX)),"lost Qwen"); }
+            report.append(" ALWAYS_ON_OK PASS"); return;
         }
         throw new IllegalArgumentException("unknown test");
     }

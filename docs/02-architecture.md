@@ -190,6 +190,7 @@ Git 不存权重。打包脚本按固定长度及 SHA-256 校验七个模型文�
 - `YULIU_HOME` 覆盖 home（隔离测试）；`YULIU_DISABLE_HOTKEYS=1`、`YULIU_DISABLE_TRAY=1` 用于无交互冒烟；`YULIU_LLAMA_SERVER` 可指向 llama-server。
 - 配置 `<home>/config.json`（原子替换）；日志 `<home>/logs/yuliu.log`。
 - 有系统托盘且 `continue_in_background=true`（默认）时，关闭主窗口隐藏到托盘；取消勾选后关闭窗口会退出。彻底退出用托盘菜单；退出时停止 llama-server、热键、控制器与定时器。
+- 桌面应用按数据目录持有进程锁，重复启动只通知已有窗口；后台自启不抢前台。macOS 另接收 Finder 重开事件。命令行诊断与离线转写独立运行。
 
 ## 8. 取舍与尚未覆盖
 

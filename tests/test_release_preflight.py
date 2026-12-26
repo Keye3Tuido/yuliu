@@ -72,11 +72,30 @@ def test_preflight_precedes_build_and_upload():
     assert publish.index("gh release upload") < publish.index("--verify-draft")
     assert 'cp "$APK" "release/Yuliu-Android-v${VERSION}-arm64.apk"' in publish
     uploads = [line.split() for line in publish.splitlines() if line.strip().startswith("gh release upload")]
-    assert uploads == [[
+    assert uploads[:1] == [[
         "gh", "release", "upload", '"$TAG"',
         '"release/Yuliu-Windows-x64.exe"', '"release/Yuliu-macOS-arm64.zip"',
         '"release/Yuliu-Android-v${VERSION}-arm64.apk"',
         '"release/platform-versions.json"', '"release/SHA256SUMS.txt"',
         "--repo", '"$GITHUB_REPOSITORY"',
     ]]
+    assert uploads[1:] == [[part for part in uploads[0] if "macOS" not in part]]
     assert "Yuliu-Android-v${VERSION}-arm64.zip" not in publish
+
+
+def test_local_mac_draft_guard(monkeypatch):
+    sha, digest = "a" * 40, "b" * 64
+    asset = dict(name="Yuliu-macOS-arm64.zip", state="uploaded", size=999, id=12, digest="sha256:" + digest)
+    draft = dict(draft=True, prerelease=False, target_commitish=sha, assets=[asset])
+    monkeypatch.setattr(pre, "release_for", lambda tag: draft)
+    monkeypatch.setattr(pre, "api", lambda endpoint: [])
+    assert pre.local_mac_asset("v0.4.4", sha, digest) == 12
+    for change in (dict(draft=False), dict(prerelease=True), dict(target_commitish="c" * 40),
+                   dict(assets=[asset, asset]), dict(assets=[dict(asset, digest="sha256:" + "0" * 64)])):
+        with monkeypatch.context() as patch:
+            patch.setattr(pre, "release_for", lambda tag: {**draft, **change})
+            with pytest.raises(ValueError):
+                pre.local_mac_asset("v0.4.4", sha, digest)
+    monkeypatch.setattr(pre, "api", lambda endpoint: [{"ref": "refs/tags/v0.4.4"}])
+    with pytest.raises(ValueError):
+        pre.local_mac_asset("v0.4.4", sha, digest)

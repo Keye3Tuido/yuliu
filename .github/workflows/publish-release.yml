@@ -7,6 +7,10 @@ on:
         description: 'Release tag (for example v0.4.1)'
         required: true
         type: string
+      local_mac_sha256:
+        description: SHA-256 of a locally verified Mac ZIP in a Mac-only draft (empty for CI Mac)
+        required: false
+        type: string
       source_commit:
         description: 'Full source commit SHA built by both release workflows'
         required: true
@@ -39,6 +43,8 @@ jobs:
     timeout-minutes: 60
     env:
       GH_TOKEN: ${{ github.token }}
+      LOCAL_MAC_SHA256: ${{ inputs.local_mac_sha256 }}
+      RELEASE_TAG: ${{ inputs.tag }}
     steps:
       - uses: actions/checkout@v4
 
@@ -57,7 +63,11 @@ jobs:
           [[ "$ANDROID_VERSION_CODE" =~ ^[1-9][0-9]*$ ]]
           [[ "$DESKTOP_RUN_ID" =~ ^[0-9]+$ && "$ANDROID_RUN_ID" =~ ^[0-9]+$ ]]
           test "$SOURCE_COMMIT" = "$GITHUB_SHA" || { echo "Source does not match checked-out main"; exit 1; }
-          python3 scripts/release_preflight.py "$TAG" "$ANDROID_VERSION_CODE" --remote
+          if [[ -z "$LOCAL_MAC_SHA256" ]]; then
+            python3 scripts/release_preflight.py "$TAG" "$ANDROID_VERSION_CODE" --remote
+          else
+            python3 scripts/release_preflight.py "$TAG" "$ANDROID_VERSION_CODE"
+          fi
           check_run() {
             local id="$1" expected_name="$2"
             local run
@@ -87,6 +97,7 @@ jobs:
           path: staging/windows
 
       - name: Download macOS artifact from desktop run
+        if: inputs.local_mac_sha256 == ''
         uses: actions/download-artifact@v4
         with:
           name: Yuliu-macOS-arm64
@@ -94,6 +105,17 @@ jobs:
           repository: ${{ github.repository }}
           github-token: ${{ github.token }}
           path: staging/macos
+
+      - name: Verify and fetch local macOS draft asset
+        if: inputs.local_mac_sha256 != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          asset=$(python3 -c 'import sys; from scripts.release_preflight import local_mac_asset; print(local_mac_asset(*sys.argv[1:]))' "$RELEASE_TAG" "$GITHUB_SHA" "$LOCAL_MAC_SHA256")
+          mkdir -p staging/macos
+          mac=staging/macos/Yuliu-macOS-arm64.zip
+          gh api -H "Accept: application/octet-stream" "repos/$GITHUB_REPOSITORY/releases/assets/$asset" > "$mac"
+          echo "$LOCAL_MAC_SHA256  $mac" | sha256sum --check -
 
       - name: Download signed APK from Android run
         uses: actions/download-artifact@v4
@@ -182,7 +204,7 @@ jobs:
           sha256sum release/* | tee -a "$GITHUB_STEP_SUMMARY"
           cat release/SHA256SUMS.txt release/platform-versions.json | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: Create draft release and upload five assets
+      - name: Complete and verify the five-asset release draft
         shell: bash
         env:
           TAG: ${{ inputs.tag }}
@@ -191,6 +213,11 @@ jobs:
         run: |
           set -euo pipefail
           VERSION="${TAG#v}"
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$SOURCE_COMMIT" --draft --title "语流 $TAG" --notes-file "docs/releases/$TAG.md"
-          gh release upload "$TAG" "release/Yuliu-Windows-x64.exe" "release/Yuliu-macOS-arm64.zip" "release/Yuliu-Android-v${VERSION}-arm64.apk" "release/platform-versions.json" "release/SHA256SUMS.txt" --repo "$GITHUB_REPOSITORY"
+          if [[ -z "$LOCAL_MAC_SHA256" ]]; then
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$SOURCE_COMMIT" --draft --title "语流 $TAG" --notes-file "docs/releases/$TAG.md"
+            gh release upload "$TAG" "release/Yuliu-Windows-x64.exe" "release/Yuliu-macOS-arm64.zip" "release/Yuliu-Android-v${VERSION}-arm64.apk" "release/platform-versions.json" "release/SHA256SUMS.txt" --repo "$GITHUB_REPOSITORY"
+          else
+            python3 -c 'import sys; from scripts.release_preflight import local_mac_asset; local_mac_asset(*sys.argv[1:])' "$TAG" "$SOURCE_COMMIT" "$LOCAL_MAC_SHA256"
+            gh release upload "$TAG" "release/Yuliu-Windows-x64.exe" "release/Yuliu-Android-v${VERSION}-arm64.apk" "release/platform-versions.json" "release/SHA256SUMS.txt" --repo "$GITHUB_REPOSITORY"
+          fi
           python3 scripts/release_preflight.py "$TAG" "$ANDROID_VERSION_CODE" --verify-draft "$SOURCE_COMMIT"

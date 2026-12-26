@@ -24,6 +24,14 @@ enum HomeState {
 
     enum Input { CONNECTED, DISABLED, WAITING, UNKNOWN, LEGACY }
 
+    enum Pad { DISABLED, READY, STARTING, RECORDING, FINISHING }
+    Pad pad(boolean editor, boolean micReady) {
+        if (this==FINISHING) return Pad.FINISHING;
+        if (this==LISTENING) return micReady ? Pad.RECORDING : Pad.STARTING;
+        if (!editor) return Pad.DISABLED;
+        return this==READY ? Pad.READY : Pad.STARTING;
+    }
+
     static HomeState resolve(boolean transfer,boolean starting,Input input,boolean overlay,boolean mic,boolean background,
                              boolean available,boolean failed,HomeState service) {
         if (transfer) return TRANSFER;

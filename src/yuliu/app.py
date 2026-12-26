@@ -19,6 +19,7 @@ from .audio import list_input_devices
 from .autostart import AutostartError, get_autostart_manager
 from .config import AppConfig, ConfigStore
 from .controller import DictationController
+from .instance import DesktopInstance
 from .update_install import confirm_start, consume_repair_choice
 from .update_ui import KEY as UPDATE_KEY, UpdateManager
 from .correction import LocalChatCorrector, check_llm_health
@@ -1096,16 +1097,21 @@ def run_gui(argv: list[str] | None = None, *, start_hidden: bool = False, update
     if start_hidden:
         # Qt does not need our own launcher flag; keep its argument parsing clean.
         argv = [argument for argument in argv if argument != "--background"]
+    paths = AppPaths.default()
+    paths.home.mkdir(parents=True, exist_ok=True)
+    instance = DesktopInstance(paths.home)
+    if not instance.acquire(background=start_hidden):
+        return 0
     app = QApplication.instance() or QApplication(argv)
     app.setApplicationName("Yuliu")
     app.setApplicationDisplayName("语流")
     app.setOrganizationName("Yuliu")
     app.setWindowIcon(make_icon())
-    paths = AppPaths.default()
     paths.ensure()
     setup_logging(paths.logs_dir)
     apply_theme(app)
     bridge = YuliuApp(app, paths=paths)
+    instance.listen(bridge.show_window)
     if start_hidden and bridge.tray is not None:
         logger.info("started_hidden_in_background")
     else:

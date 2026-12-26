@@ -51,13 +51,11 @@ final class ModelFiles {
         Recognizer.unpack(lib.app.getAssets(),lib.dir(ModelLibrary.ASR,ModelLibrary.SENSE),
                 "sensevoice/","model.int8.onnx","tokens.txt");
         check();
-        if (lib.prepareCorrection()) {
-            meter.update(0,0,"准备 Qwen");
-            File model=lib.file(kind,ModelLibrary.DEFAULT,0);
-            if (!lib.ready(kind,ModelLibrary.DEFAULT) || !Recognizer.valid(model,
-                    lib.parts(kind).getJSONObject(0).getString("sha256"),buffer)) {
-                install("Qwen","",null,true);
-            }
+        meter.update(0,0,"准备 Qwen");
+        File model=lib.file(kind,ModelLibrary.DEFAULT,0);
+        if (!lib.ready(kind,ModelLibrary.DEFAULT) || !Recognizer.valid(model,
+                lib.parts(kind).getJSONObject(0).getString("sha256"),buffer)) {
+            install("Qwen","",null,true);
         }
         check();
         lib.markPrepared();
@@ -92,7 +90,7 @@ final class ModelFiles {
             try {
                 if (job.automatic) {
                     job.prepareBundled();
-                    progress="内置模型已准备，原设置不变";
+                    progress="内置模型已准备，本机修正已开启";
                     return;
                 }
                 job.install(name,url,local,official);

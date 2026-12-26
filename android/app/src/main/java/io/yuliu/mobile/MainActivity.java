@@ -236,11 +236,9 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private void downloadButton(LinearLayout row,String kind,String name,boolean ready) {
-        boolean unpack=!ready && kind.equals(ModelLibrary.FIX);
-        String idle=unpack ? "离线解压并启用" : "重新下载";
+    private void unpackButton(LinearLayout row,String kind,String name) {
+        String idle="离线解压";
         TextView button=action(this,idle,v->{
-            if (!unpack) { transfer(kind,name); return; }
             if (!editable()) return;
             if (ModelFiles.begin(new ModelFiles(library,kind,true),name,"",null,true)) modelRefresh();
             else hint("请先关闭待命或等待当前任务完成");
@@ -260,7 +258,7 @@ public final class MainActivity extends Activity {
 
     private ModelLibrary library;
     private void models(LinearLayout page) {
-        text(page,"选择内置语音模型听写，可按需开启本机智能修正。",14,MUTED,false,6);
+        text(page,"默认使用 X-ASR 实时听写，Qwen 在本机修正。",14,MUTED,false,6);
         text(page,library.traffic(),14,ACCENT,true,8);
         if (live()) add(page,action(this,"关闭待命后配置模型",v->stopService(new Intent(this,DictationService.class))),10,false);
         for (String kind : new String[]{ModelLibrary.ASR,ModelLibrary.FIX}) {
@@ -271,10 +269,9 @@ public final class MainActivity extends Activity {
             text(card,"当前 · "+library.title(kind),15,ACCENT,true,10);
             boolean dual=speech && library.dual();
             if (speech) {
-                text(card,"默认双开：X-ASR 实时识别，SenseVoiceSmall 在松手或点按结束时复核。也可单独启用任一模型。",13,MUTED,false,7);
-                text(card,"双开占用更多内存。只有启用本机修正，Qwen 才会保守择优。",13,MUTED,false,7);
-                if (!dual) add(card,action(this,"同时启用两张内置卡",v->choose(library::selectDual,true)),10,false);
-            } else text(card,"关闭时不做智能修正。启用后会在松手或结束听写时校对一次。",13,MUTED,false,7);
+                text(card,"需要粤语、日语或韩语时可选 SenseVoiceSmall。双开会增加内存占用和收尾时间。",13,MUTED,false,7);
+                if (!dual) add(card,action(this,"同时启用两张内置卡",v->choose(library::selectDual)),10,false);
+            } else text(card,"本机修正常开。修正失败时保留识别原文。",13,MUTED,false,7);
             for (String id : library.ids(kind)) {
                 boolean ready=library.ready(kind,id);
                 boolean sense=ModelLibrary.SENSE.equals(id);
@@ -288,41 +285,33 @@ public final class MainActivity extends Activity {
                         : speech ? "Gilgamesh-J/X-ASR · lorneluo 发布的 sherpa-onnx INT8 版"
                         : "Qwen/Qwen3.5-0.8B · bartowski/Qwen_Qwen3.5-0.8B-GGUF（Q4_K_M）";
                 text(item,"模型来源 · "+source,13,MUTED,false,6);
-                String info=sense ? "约 240 MB · 内置 · 整句识别" : speech ? "169 MB · 内置 · 实时识别"
+                String info=sense ? "约 240 MB · 内置 · 不支持流式输出" : speech ? "169 MB · 内置 · 实时识别"
                         : "580 MB · 内置 · "+(ready?"已解压":"无需联网，启用需约 580 MB 空间");
                 String role=!selected ? "" : !dual ? "已选用 · " : sense ? "双开复核 · " : "双开主识别 · ";
                 text(item,role+info,13,selected?ACCENT:MUTED,selected,6);
-                cardDetails(item,kind,id,name);
-                if (sense && selected && !dual) continue;
-                LinearLayout row=box(true);add(item,row,10,false);
-                if (ready && (!selected || dual)) add(row,action(this,speech?"仅用此模型":"使用",v->choose(kind,id)),0,true);
-                if (!sense) downloadButton(row,kind,name,ready);
-                if (!speech && !selected && ready) add(row,action(this,"删除",v->removeModel(kind,id)),6,true);
+                cardDetails(item,kind,id);
+                if (speech && (!selected || dual)) {
+                    add(item,action(this,"仅用此模型",v->choose(()->library.select(kind,id))),10,false);
+                } else if (!speech && !ready) {
+                    LinearLayout row=box(true); add(item,row,10,false);
+                    unpackButton(row,kind,name);
+                }
             }
-            if (!speech && !active.equals(ModelLibrary.OFF)) add(card,action(this,"关闭修正",v->choose(kind,ModelLibrary.OFF)),12,false);
         }
-        text(page,"模型描述可自行编辑，不影响模型来源。重新下载时将逐文件核对 SHA-256。",13,MUTED,false,16);
     }
 
-    private void cardDetails(LinearLayout item,String kind,String id,String name) {
+    private void cardDetails(LinearLayout item,String kind,String id) {
         boolean speech=ModelLibrary.ASR.equals(kind);
         String builtIn=speech && ModelLibrary.SENSE.equals(id)
                 ? "除普通话和英语外，还支持粤语、日语和韩语。单独使用时，长语音分段显示，结束后补齐尾句。"
                 : speech
                 ? "识别中文（普通话）和英语，不保证识别粤语、日语或韩语。"
-                : "Qwen3.5 0.8B 可处理中文、英语、日语、韩语等多语言文本。不会增加语音识别语言，翻译质量因语言而异。";
-        TextView description=text(item,"",13,MUTED,false,6);
-        TextView mode=speech ? null : text(item,"",13,ACCENT,true,6);
-        Runnable refresh=()->{
-            ModelCardSettings settings=library.settings(kind,id);
-            String note=settings.description.isEmpty() ? builtIn : settings.description;
-            description.setText(note.isEmpty() ? "尚未填写描述" : note);
-            if (mode!=null) mode.setText("整理 · "+settings.mode.label
-                    +(settings.translation().isEmpty() ? "" : " → "+settings.language));
-        };
-        refresh.run();
-        add(item,action(this,speech ? "编辑描述" : "编辑描述与整理模板",
-                v->editDetails(kind,id,name,builtIn,refresh)),10,false);
+                : "Qwen3.5 0.8B · 本机纠错与整理。";
+        text(item,builtIn,13,MUTED,false,6);
+        if (speech) return;
+        ModelCardSettings saved=library.settings(kind,id);
+        text(item,"当前 · "+saved.mode.label+(saved.translation().isEmpty()?"":" → "+saved.language),13,ACCENT,true,6);
+        add(item,action(this,"自定义提示词",v->editPrompt()),10,false);
     }
 
     private EditText multiline(LinearLayout form,String title,String value,int rows) {
@@ -334,97 +323,27 @@ public final class MainActivity extends Activity {
         return field;
     }
 
-    private void editDetails(String kind,String id,String name,String builtIn,Runnable refresh) {
+    private void editPrompt() {
         if (!editable()) return;
-        ModelCardSettings saved=library.settings(kind,id);
-        ScrollView scroll=new ScrollView(this); LinearLayout form=box(false); scroll.addView(form);
+        ModelCardSettings saved=library.settings(ModelLibrary.FIX,ModelLibrary.DEFAULT);
+        LinearLayout form=box(false);
         int m=dp(this,20); form.setPadding(m,0,m,m);
-        EditText note=multiline(form,"模型描述 · 仅供自己查看（最多 "+ModelCardSettings.DESCRIPTION_LIMIT+" 字）",
-                saved.description.isEmpty() ? builtIn : saved.description,2);
-        if (!builtIn.isEmpty()) note.setHint("留空恢复内置说明");
-        boolean speech=ModelLibrary.ASR.equals(kind);
-        if (speech) text(form,"识别模型只负责听写。请在智能修正模型卡片上设置整理或翻译。",13,MUTED,false,8);
-        TemplateFields template=speech ? null : new TemplateFields(form,saved);
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(name).setView(scroll)
+        EditText prompt=multiline(form,"最多 "+Proofread.PROMPT_LIMIT+" 字。留空恢复基础纠错。",
+                saved.mode==Mode.CUSTOM ? saved.custom : "",4);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Qwen 自定义提示词").setView(form)
                 .setPositiveButton("保存",null).setNegativeButton("取消",null).create();
         dialog.show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
             if (!editable()) return;
-            String description=note.getText().toString().trim();
-            if (!ModelCardSettings.validDescription(description)) {
-                note.setError("描述最多 "+ModelCardSettings.DESCRIPTION_LIMIT+" 字"); note.requestFocus(); return;
+            String value=prompt.getText().toString();
+            if (!Proofread.validPrompt(value)) {
+                prompt.setError("请缩短提示词并移除无效字符"); return;
             }
-            if (description.equals(builtIn)) description="";
-            ModelCardSettings settings=template==null
-                    ? new ModelCardSettings(description,Mode.ORIGINAL,ModelCardSettings.DEFAULT_LANGUAGE,"")
-                    : template.read(description,saved);
-            if (settings==null) return;
-            library.saveSettings(kind,id,settings); refresh.run(); dialog.dismiss();
+            Mode mode=Proofread.blankPrompt(value) ? Mode.ORIGINAL : Mode.CUSTOM;
+            library.saveSettings(ModelLibrary.FIX,ModelLibrary.DEFAULT,
+                    new ModelCardSettings(saved.description,mode,saved.language,value));
+            dialog.dismiss(); display();
         });
-    }
-
-    private final class TemplateFields {
-        private final RadioGroup choices=new RadioGroup(MainActivity.this);
-        private final EditText target,custom;
-
-        TemplateFields(LinearLayout form,ModelCardSettings saved) {
-            text(form,"整理模板 · 只对这张卡生效",15,TEXT,true,14);
-            add(form,choices,4,false);
-            int checked=View.NO_ID;
-            for (Mode mode:Mode.values()) {
-                RadioButton button=new RadioButton(MainActivity.this);
-                button.setId(View.generateViewId()); button.setTag(mode);
-                button.setText(mode.label); button.setTextColor(TEXT);
-                choices.addView(button,MATCH_PARENT,WRAP_CONTENT);
-                if (mode==saved.mode) checked=button.getId();
-            }
-            TextView help=text(form,"",13,MUTED,false,4);
-            LinearLayout translation=box(false); add(form,translation,0,false);
-            target=inputField(translation,"目标语言（可直接输入，如 zh-CN）",saved.language);
-            String[] languages={"中文","英语","日语","韩语","法语","德语","西班牙语","葡萄牙语","意大利语","俄语","阿拉伯语"};
-            add(translation,action(MainActivity.this,"选择常用语言",v->new AlertDialog.Builder(MainActivity.this)
-                    .setTitle("目标语言").setItems(languages,(d,i)->{
-                        target.setText(languages[i]); target.setError(null);
-                    }).show()),4,false);
-            LinearLayout prompt=box(false); add(form,prompt,0,false);
-            custom=multiline(prompt,"自定义提示词（最多 "+Proofread.PROMPT_LIMIT+" 字）",saved.custom,4);
-            add(prompt,action(MainActivity.this,"恢复默认提示词",v->choices.check(choices.findViewWithTag(Mode.CONCISE).getId())),6,false);
-            choices.setOnCheckedChangeListener((group,id)->{
-                Mode mode=selectedMode();
-                translation.setVisibility(mode==Mode.TRANSLATE ? View.VISIBLE : View.GONE);
-                prompt.setVisibility(mode==Mode.CUSTOM ? View.VISIBLE : View.GONE);
-                switch (mode) {
-                    case ORIGINAL: help.setText("不添加整理要求，仍会基础纠错。只要识别原文，请关闭修正。"); break;
-                    case CONCISE: help.setText(Proofread.DEFAULT_PROMPT); break;
-                    case TRANSLATE: help.setText("结束听写后翻译成目标语言。本地模型适合短句，过长或翻译失败时保留原文。"); break;
-                    case CUSTOM: help.setText("可用多种语言填写。翻译请改选「翻译」模板。"); break;
-                }
-            });
-            choices.check(checked);
-        }
-
-        private Mode selectedMode() {
-            return (Mode)choices.findViewById(choices.getCheckedRadioButtonId()).getTag();
-        }
-
-        ModelCardSettings read(String description,ModelCardSettings saved) {
-            Mode mode=selectedMode();
-            String language=target.getText().toString().trim();
-            String instruction=custom.getText().toString();
-            if (!Proofread.validTranslationTarget(language)) {
-                if (mode==Mode.TRANSLATE) {
-                    target.setError("请填 1–40 字的语言名，仅限字母、空格和短横线"); target.requestFocus(); return null;
-                }
-                language=saved.language;
-            }
-            if (!Proofread.validPrompt(instruction) || Proofread.blankPrompt(instruction)) {
-                if (mode==Mode.CUSTOM) {
-                    custom.setError("请填写 1–"+Proofread.PROMPT_LIMIT+" 字的提示词"); custom.requestFocus(); return null;
-                }
-                instruction=saved.custom;
-            }
-            return new ModelCardSettings(description,mode,language,instruction);
-        }
     }
 
     private boolean wasInstalling;
@@ -446,44 +365,15 @@ public final class MainActivity extends Activity {
         else return true;
         return false;
     }
-    private void choose(String kind,String id) {
-        choose(()->library.select(kind,id),ModelLibrary.ASR.equals(kind));
-    }
-    private void choose(Runnable activate,boolean speech) {
+    private void choose(Runnable activate) {
         if (!editable()) return;
         try {
             activate.run();
-            if (speech) DictationService.modelFailed=false;
+            DictationService.modelFailed=false;
             ModelFiles.progress="";
             display();
         } catch (IllegalStateException bad) { hint(bad.getMessage()); }
     }
-    private void removeModel(String kind,String id) {
-        if (!editable()) return;
-        new AlertDialog.Builder(this).setTitle("删除已解压的修正模型？").setMessage("保留描述和整理模板。下次可从安装包离线解压。")
-            .setNegativeButton("取消",null).setPositiveButton("删除",(d,w)->{
-                if (!editable()) return;
-                try {library.remove(kind,id); ModelFiles.progress="";display();}catch(Exception e){hint("请先切换到其他模型");}
-            }).show();
-    }
-    private void transfer(String kind,String name) {
-        if (!editable()) return;
-        String size=kind.equals(ModelLibrary.ASR) ? "约 169 MB" : "约 580 MB";
-        new AlertDialog.Builder(this).setTitle(kind.equals(ModelLibrary.ASR) ? "重新下载并保留当前识别模式？" : "下载并启用？")
-            .setMessage(name+"\n"+size+"，将逐文件核对 SHA-256。下载时请保持应用在前台。")
-            .setPositiveButton("下载",(d,w)->{
-                if (!editable()) return;
-                if (ModelFiles.begin(new ModelFiles(library,kind),name,"",null,true)) modelRefresh();
-                else hint("已有任务进行中，请先关闭待命");
-            }).setNegativeButton("取消",null).show();
-    }
-    private EditText inputField(LinearLayout p,String title,String value) {
-        text(p,title,13,MUTED,false,12);
-        EditText field=new EditText(this);field.setTextColor(TEXT);field.setTextSize(15);field.setSingleLine(true);
-        field.setText(value);add(p,field,3,false);return field;
-    }
-
-
     private void preferences(LinearLayout page) {
         text(page, "麦克风、悬浮窗、输入权限与应用更新。", 13, MUTED, false, 5);
         LinearLayout input = panel(page, false, false, 16);

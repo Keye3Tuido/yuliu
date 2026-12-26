@@ -57,6 +57,21 @@ def available(tag):
         raise ValueError(f"{tag} already exists; inspect the release or draft before proceeding")
 
 
+def local_mac_asset(tag, sha, digest):
+    if not re.fullmatch(r"[0-9a-f]{64}", digest) or not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise ValueError("Invalid local Mac digest or source")
+    draft = release_for(tag)
+    if (not draft or not draft["draft"] or draft["prerelease"] or draft["target_commitish"] != sha
+            or len(draft["assets"]) != 1 or any(r["ref"] == f"refs/tags/{tag}"
+                                               for r in api(f"git/matching-refs/tags/{tag}"))):
+        raise ValueError("Expected an untagged, Mac-only draft for this commit")
+    asset = draft["assets"][0]
+    if (asset["name"] != "Yuliu-macOS-arm64.zip" or asset["state"] != "uploaded"
+            or asset["digest"] != "sha256:" + digest or not 0 < asset["size"] <= 1536 * 1024**2):
+        raise ValueError("Unexpected local Mac asset")
+    return int(asset["id"])
+
+
 def verify_draft(tag, sha, folder):
     names = {"Yuliu-Windows-x64.exe", "Yuliu-macOS-arm64.zip", f"Yuliu-Android-{tag}-arm64.apk",
              "platform-versions.json", "SHA256SUMS.txt"}

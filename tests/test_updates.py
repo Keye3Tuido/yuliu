@@ -275,3 +275,129 @@ def test_bad_download_keeps_installed_file_and_cleans_stage(tmp_path, monkeypatc
 def test_reject_redirect_outside_github():
     with pytest.raises(api.UpdateError):
         api._GitHubRedirect().redirect_request(None, None, 302, "", {}, "https://example.org/test")
+
+
+def _package(data=b"abcdef"):
+    return api.Release("2.0.0", api.MAC, len(data), hashlib.sha256(data).hexdigest(), "v2.0.0")
+
+
+def _response(data, status=200, **headers):
+    response = io.BytesIO(data)
+    response.status = status
+    response.headers = headers
+    return response
+
+
+@pytest.fixture
+def transfer(monkeypatch):
+    monkeypatch.setattr(api.time, "sleep", Mock())
+    opener = Mock()
+    monkeypatch.setattr(api, "build_opener", Mock(return_value=opener))
+    return opener.open
+
+
+@pytest.mark.parametrize("honored", [True, False])
+def test_interrupted_package_resumes_or_restarts_cleanly(tmp_path, transfer, honored):
+    reply = _response(b"def", 206, **{"Content-Range": "bytes 3-5/6", "Content-Length": "3"})
+    transfer.side_effect = [_response(b"abc"), TimeoutError(), reply if honored else _response(b"abcdef")]
+    path = api.download(_package(), tmp_path, Mock())
+    assert path.read_bytes() == b"abcdef"
+    requests = [call.args[0] for call in transfer.call_args_list]
+    assert [request.get_header("Range") for request in requests] == [None, "bytes=3-", "bytes=3-"]
+    assert all(request.full_url == _package().url for request in requests)
+
+
+@pytest.mark.parametrize("bad_range", ["bytes 2-5/6", "bytes 3-5/7", "bytes 3-4/6", ""])
+def test_no_append_on_wrong_content_range(tmp_path, transfer, bad_range):
+    transfer.side_effect = [_response(b"abc"), _response(b"def", 206, **{"Content-Range": bad_range}),
+                            _response(b"abcdef")]
+    assert api.download(_package(), tmp_path, Mock()).read_bytes() == b"abcdef"
+    assert transfer.call_count == 3
+    assert not transfer.call_args.args[0].has_header("Range")
+
+
+def test_once_corrupt_restarts_from_scratch(tmp_path, transfer):
+    transfer.side_effect = [_response(b"abcdeX"), _response(b"abcdef")]
+    assert api.download(_package(), tmp_path, Mock()).read_bytes() == b"abcdef"
+    assert transfer.call_count == 2
+    assert not transfer.call_args.args[0].has_header("Range")
+
+
+@pytest.mark.parametrize("payload,headers,message", [
+    (b"xxxxxx", {}, "SHA-256"),
+    (b"abcdef", {"Content-Type": "text/html; charset=utf-8"}, "网页"),
+    (b"abcdef", {"Content-Length": "7"}, "大小"),
+    (b"abcdefg", {}, "超过"),
+])
+def test_bad_response_rejected_after_one_clean_retry(tmp_path, transfer, payload, headers, message):
+    transfer.side_effect = lambda *a, **kw: _response(payload, **headers)
+    with pytest.raises(api.UpdateError, match=message):
+        api.download(_package(), tmp_path, Mock())
+    assert transfer.call_count == 2
+
+
+def test_timeout_retries_are_bounded_and_dont_disclose_proxy(tmp_path, transfer):
+    transfer.side_effect = TimeoutError("sensitive proxy URL")
+    with pytest.raises(api.UpdateError, match="超时") as error:
+        api.download(_package(), tmp_path, Mock())
+    assert transfer.call_count == 4
+    assert "sensitive" not in str(error.value)
+
+
+def test_metadata_retries_transient_not_permanent_errors(transfer):
+    transfer.side_effect = [api.HTTPError(api.LATEST, 503, "", {}, None), _response(b"{}"),
+                            api.HTTPError(api.LATEST, 403, "", {}, None)]
+    assert api._read(api.LATEST, 1024) == b"{}"
+    with pytest.raises(api.UpdateError, match="403"):
+        api._read(api.LATEST, 1024)
+    assert transfer.call_count == 3
+
+
+@pytest.mark.parametrize("after", [False, True])
+def test_check_space_before_download_and_before_extract(monkeypatch, tmp_path, transfer, after):
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as z:
+        z.writestr("Yuliu.app/payload", b"payload")
+    data = archive.getvalue()
+    target = tmp_path / "Yuliu.app"
+    target.mkdir()
+    monkeypatch.setattr(install, "installation", lambda: target)
+    monkeypatch.setattr(install, "platform_asset", lambda: api.MAC)
+    free = [SimpleNamespace(free=16 * 1024**2)]
+    if after:
+        free.insert(0, SimpleNamespace(free=1024**3))
+    monkeypatch.setattr(install.shutil, "disk_usage", Mock(side_effect=free))
+    transfer.return_value = _response(data)
+    with pytest.raises(api.UpdateError, match="空间不足"):
+        install.prepare(_package(data), Mock())
+    assert transfer.call_count == int(after)
+    assert list(tmp_path.iterdir()) == [target]
+
+
+def test_tls_failure_never_retried(tmp_path, transfer):
+    transfer.side_effect = api.URLError(api.ssl.SSLCertVerificationError())
+    with pytest.raises(api.UpdateError, match="证书"):
+        api.download(_package(), tmp_path, Mock())
+    assert transfer.call_count == 1
+
+
+def test_cancel_during_reconnect_does_not_fetch_again(tmp_path, transfer):
+    transfer.side_effect = TimeoutError()
+    with pytest.raises(api.UpdateError, match="已取消"):
+        api.download(_package(), tmp_path, Mock(side_effect=api.UpdateError("已取消")))
+    assert transfer.call_count == 1
+
+
+@pytest.mark.parametrize("error,detail", [
+    (PermissionError(), "写入权限"),
+    (FileNotFoundError(), "已不存在"),
+    (OSError(install.errno.ENOSPC, "sensitive path"), "空间"),
+])
+def test_stage_directory_errors_skip_download(tmp_path, monkeypatch, transfer, error, detail):
+    monkeypatch.setattr(install, "installation", lambda: tmp_path / "Yuliu.app")
+    monkeypatch.setattr(install, "platform_asset", lambda: api.MAC)
+    monkeypatch.setattr(install.tempfile, "mkdtemp", Mock(side_effect=error))
+    with pytest.raises(api.UpdateError, match=detail) as result:
+        install.prepare(_package(), Mock())
+    assert "sensitive" not in str(result.value)
+    transfer.assert_not_called()

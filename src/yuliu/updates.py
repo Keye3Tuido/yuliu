@@ -5,7 +5,12 @@ import hashlib
 import json
 import platform
 import re
+import socket
+import ssl
 import sys
+import time
+from http.client import HTTPException
+from urllib.error import HTTPError, URLError
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -67,17 +72,60 @@ class _GitHubRedirect(HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def _get(url: str):
-    request = Request(url, headers={"User-Agent": f"Yuliu-Updater/{__version__}"})
+class _Interrupted(UpdateError):
+    """A transient transfer failure; preserve any previously received bytes."""
+
+
+class _InvalidPackage(UpdateError):
+    """A broken response; never append more bytes to this copy."""
+
+
+def _network(operation, *args):
+    # Only wrap socket operations. Local disk failures and cancellation must not retry.
+    try:
+        return operation(*args)
+    except HTTPError as exc:
+        exc.close()
+        if exc.code == 416:
+            raise _InvalidPackage("服务器拒绝续传（HTTP 416）。") from exc
+        error = _Interrupted if exc.code in (408, 429, 500, 502, 503, 504) else UpdateError
+        raise error(f"GitHub 更新请求失败（HTTP {exc.code}），请检查网络或代理后重试。") from exc
+    except (OSError, HTTPException) as exc:
+        cause = exc.reason if isinstance(exc, URLError) else exc
+        if isinstance(cause, ssl.SSLCertVerificationError):
+            raise UpdateError("GitHub 证书验证失败，请检查系统时间与代理证书。") from exc
+        if isinstance(cause, socket.gaierror):
+            reason = "无法解析 GitHub 域名"
+        elif isinstance(cause, TimeoutError):
+            reason = "连接 GitHub 超时"
+        else:
+            reason = "GitHub 连接失败或中断"
+        raise _Interrupted(f"{reason}，请检查网络或代理后重试。") from exc
+
+
+def _get(url: str, offset: int = 0):
+    headers = {"User-Agent": f"Yuliu-Updater/{__version__}", "Accept-Encoding": "identity",
+               "Cache-Control": "no-cache"}
+    if offset:
+        headers["Range"] = f"bytes={offset}-"
+    request = Request(url, headers=headers)
     return build_opener(_GitHubRedirect).open(request, timeout=25)
 
 
 def _read(url: str, limit: int) -> bytes:
-    with _get(url) as response:
-        data = response.read(limit + 1)
-        if len(data) > limit:
-            raise UpdateError("更新信息过大。")
-        return data
+    for attempt in range(3):
+        try:
+            with _network(_get, url) as response:
+                data = _network(response.read, limit + 1)
+                if len(data) > limit:
+                    raise UpdateError("更新信息过大。")
+                if getattr(response, "length", 0):
+                    raise _Interrupted("GitHub 更新信息传输不完整。")
+                return data
+        except _Interrupted:
+            if attempt == 2:
+                raise
+            time.sleep(0.5 * (attempt + 1))
 
 
 def check_latest() -> Release | None:
@@ -132,19 +180,68 @@ def check_latest() -> Release | None:
     return Release(version, name, package["size"], digest[7:], tag)
 
 
+def _digest(file: Path) -> str:
+    digest = hashlib.sha256()
+    with file.open("rb") as stream:
+        while block := stream.read(1024 * 1024):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _check_response(response, offset: int, total: int) -> int:
+    headers = getattr(response, "headers", {})
+    status = getattr(response, "status", 200)
+    if headers.get("Content-Type", "").split(";")[0].lower() in ("text/html", "application/json"):
+        raise _InvalidPackage("收到网页或错误信息而非更新包，请检查代理或网络登录状态。")
+    if status == 206:
+        if not offset or headers.get("Content-Range") != f"bytes {offset}-{total - 1}/{total}":
+            raise _InvalidPackage("GitHub 续传范围与更新包不符。")
+    elif status == 200 and not headers.get("Content-Range"):
+        offset = 0  # Some proxies ignore Range and return the entire file.
+    else:
+        raise _InvalidPackage("更新包响应状态或范围异常。")
+    if headers.get("Content-Length", str(total - offset)) != str(total - offset):
+        raise _InvalidPackage("更新包响应大小与发布记录不符。")
+    return offset
+
+
 def download(release: Release, folder: Path, progress) -> Path:
-    """Use a private staging directory on the installation volume; never overwrite the live app."""
+    """Resume only our own in-flight transfer in a private, exclusive stage."""
     path = folder / release.name
-    sha = hashlib.sha256()
     count = 0
-    with _get(release.url) as response, path.open("xb") as output:
-        while chunk := response.read(256 * 1024):
-            count += len(chunk)
-            if count > release.size:
-                raise UpdateError("下载大小超过发布记录。")
-            output.write(chunk)
-            sha.update(chunk)
-            progress(count, release.size)
-    if count != release.size or sha.hexdigest() != release.sha256:
-        raise UpdateError("下载不完整或 SHA-256 不符，已取消更新。")
-    return path
+    restarted = False
+    with path.open("xb") as output:
+        for attempt in range(4):
+            if attempt:
+                progress(count, release.size)
+                time.sleep(0.5 * attempt)
+            try:
+                args = (release.url, count) if count else (release.url,)
+                with _network(_get, *args) as response:
+                    if count != _check_response(response, count, release.size):
+                        count = 0
+                    if not count:
+                        output.seek(0)
+                        output.truncate()
+                    while chunk := _network(response.read, 64 * 1024):
+                        if count + len(chunk) > release.size:
+                            raise _InvalidPackage("下载大小超过发布记录。")
+                        output.write(chunk)
+                        count += len(chunk)
+                        progress(count, release.size)
+                if count != release.size:
+                    raise _Interrupted(f"下载中断，仅收到 {count}/{release.size} 字节，请检查网络或代理。")
+                output.flush()
+                if _digest(path) != release.sha256:
+                    raise _InvalidPackage("更新包 SHA-256 不符，已拒绝安装。")
+                return path
+            except _Interrupted:
+                if attempt == 3:
+                    raise
+                if count == release.size:
+                    count = 0
+            except _InvalidPackage:
+                if restarted or attempt == 3:
+                    raise
+                restarted = True
+                count = 0

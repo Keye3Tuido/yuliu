@@ -1,12 +1,13 @@
 """Stage on the destination volume, then let an OS helper wait for the frozen app to quit."""
 from __future__ import annotations
 
-import hashlib
+import errno
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -30,14 +31,6 @@ def installation() -> Path | None:
     return None
 
 
-def _digest(file: Path) -> str:
-    digest = hashlib.sha256()
-    with file.open("rb") as stream:
-        while block := stream.read(1024 * 1024):
-            digest.update(block)
-    return digest.hexdigest()
-
-
 def _check_exe(file: Path) -> None:
     with file.open("rb") as stream:
         if stream.read(2) == b"MZ":
@@ -59,6 +52,25 @@ class PendingUpdate:
         shutil.rmtree(self.stage, ignore_errors=True)
 
 
+def storage_error(exc: OSError) -> UpdateError:
+    if exc.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", -1)) or getattr(exc, "winerror", None) == 112:
+        return UpdateError("安装磁盘空间或配额不足，请清理空间后重试。")
+    if isinstance(exc, PermissionError) or exc.errno == errno.EROFS:
+        return UpdateError("安装目录只读或没有写入权限，请移至可写目录或手动更新。")
+    if isinstance(exc, (FileNotFoundError, NotADirectoryError)):
+        return UpdateError("安装目录或更新文件已不存在，请确认安装位置后重试。")
+    return UpdateError("无法读写更新暂存文件，请检查安装磁盘是否可用。")
+
+
+def _check_space(stage: Path, required: int) -> None:
+    # Keep headroom for filesystem overhead, receipts and the swap helper.
+    required += 16 * 1024**2
+    free = shutil.disk_usage(stage).free
+    if free < required:
+        raise UpdateError(f"安装磁盘空间不足，需要约 {required / 1024**2:.0f} MiB，"
+                          f"当前可用 {free / 1024**2:.0f} MiB。")
+
+
 def prepare(release: Release, progress) -> PendingUpdate:
     target = installation()
     if target is None or target.is_symlink() or release.name != platform_asset():
@@ -66,19 +78,27 @@ def prepare(release: Release, progress) -> PendingUpdate:
     try:
         stage = Path(tempfile.mkdtemp(prefix=".yuliu-update-", dir=target.parent))
     except OSError as exc:
-        raise UpdateError("安装目录不可写，请移至可写目录或手动更新。") from exc
+        raise storage_error(exc) from exc
     temporary_identity = False
     try:
+        _check_space(stage, release.size)
         file = download(release, stage, progress)
         progress(0, 0)
         if release.name == MAC:
+            with zipfile.ZipFile(file) as archive:
+                _check_space(stage, sum(entry.file_size for entry in archive.infolist()))
             temporary_identity = check_identity(target, extract_mac(file), release.version)
             file.unlink()
         else:
+            _check_space(stage, 0)
             _check_exe(file)
         return PendingUpdate(release, target, stage, temporary_identity)
-    except Exception:
+    except Exception as exc:
         shutil.rmtree(stage, ignore_errors=True)
+        if isinstance(exc, OSError):
+            raise storage_error(exc) from exc
+        if isinstance(exc, zipfile.BadZipFile):
+            raise UpdateError("Mac 更新压缩包损坏，已拒绝安装。") from exc
         raise
 
 

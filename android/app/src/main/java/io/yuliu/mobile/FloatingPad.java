@@ -189,11 +189,12 @@ final class FloatingPad {
         if (key.isAttachedToWindow()) windows.updateViewLayout(key, params);
     }
 
-    void show(boolean waiting, boolean recording, boolean ready, boolean failed) {
+    void show(HomeState state, boolean micReady, boolean failed) {
         if (closed) return;
+        boolean recording=state==HomeState.LISTENING;
         if (!recording && (this.recording || gesture.holding())) cancelTouch(false);
         this.recording = recording;
-        key.show(waiting, recording, ready, failed);
+        key.show(state.pad(EditorSession.hasEditor(),micReady),failed);
     }
 
     void setPaused(boolean paused) {
