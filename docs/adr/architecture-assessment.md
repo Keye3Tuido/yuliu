@@ -22,7 +22,7 @@ Status: maintained by cleararch. Sections 1-3 are regenerated from the code on e
 | DEP-10 | auto | pass | no framework base classes or annotations inside |
 | DEP-11 | semantic | review | judged per change; see section 4 |
 | CMP-01 | semantic | review | judged per change; see section 4 |
-| CMP-02 | measure | info | 0 of 98 frequently co-changing file pairs cross component boundaries |
+| CMP-02 | measure | info | 6 of 128 frequently co-changing file pairs cross component boundaries |
 | CMP-03 | measure | info | no interface has 8 or more methods |
 | CMP-04 | measure | info | release metadata: CHANGELOG.md, pyproject.toml |
 | CMP-05 | measure | info | 3 components; toward CCP (split by change) |
@@ -30,7 +30,7 @@ Status: maintained by cleararch. Sections 1-3 are regenerated from the code on e
 | MET-01 | auto | pass | dependencies point at more stable components |
 | MET-02 | measure | info | stability and abstractness per component |
 | MET-03 | auto | pass | every component has D <= 0.3 |
-| MET-04 | measure | warn | D mean 0.57, variance 0.12 |
+| MET-04 | measure | warn | D mean 0.56, variance 0.14 |
 | MET-05 | auto | pass | no changing component in the zone of pain |
 | MET-06 | auto | pass | no component in the zone of uselessness |
 | MET-07 | measure | info | no saved release metrics yet (saved automatically at tagged commits) |
@@ -48,7 +48,7 @@ Status: maintained by cleararch. Sections 1-3 are regenerated from the code on e
 | BND-04 | measure | info | main holds 0 types and 1 branches |
 | BND-05 | measure | info | 0 partial boundaries (interface and its only implementations in one component) |
 | TST-01 | auto | pass | production code does not depend on tests |
-| TST-02 | measure | info | 0 test files exercise inner layers directly, 13 go through outer layers |
+| TST-02 | measure | info | 0 test files exercise inner layers directly, 20 go through outer layers |
 | TST-03 | measure | info | 0 test references to component internals, 0 tests coupled to 8 or more production files |
 | TST-04 | auto | pass | no test-support code inside production components |
 | TST-05 | measure | info | 0 inner components have no tests; 0 platform ties in inner layers |
@@ -90,16 +90,22 @@ inner layers depend on abstractions or entities
 
 ### CMP-02
 
-0 of 98 frequently co-changing file pairs cross component boundaries
+6 of 128 frequently co-changing file pairs cross component boundaries
 
 ```json
 {
-  "co_changing_pairs": 98,
-  "pairs_across_components": 0,
-  "pairs_within_components": 98,
+  "co_changing_pairs": 128,
+  "pairs_across_components": 6,
+  "pairs_within_components": 122,
   "window_days": 90
 }
 ```
+- packaging/README.md + src/yuliu/__init__.py: 4 commits together (100%)
+- packaging/yuliu_macos.spec + src/yuliu/__init__.py: 4 commits together (100%)
+- packaging/README.md + src/yuliu/app.py: 3 commits together (50%)
+- packaging/README.md + src/yuliu/main_window.py: 3 commits together (50%)
+- packaging/yuliu_macos.spec + src/yuliu/app.py: 3 commits together (75%)
+- packaging/yuliu_macos.spec + src/yuliu/main_window.py: 3 commits together (75%)
 
 ### CMP-03
 
@@ -134,13 +140,13 @@ release metadata: CHANGELOG.md, pyproject.toml
 
 ```json
 {
-  "co_changes": 98,
+  "co_changes": 128,
   "components": 3,
-  "cross_component_co_changes": 30,
+  "cross_component_co_changes": 52,
   "files_per_component": {
     "packaging": 1,
-    "src-yuliu": 26,
-    "src-yuliu-system": 4
+    "src-yuliu": 30,
+    "src-yuliu-system": 5
   }
 }
 ```
@@ -152,14 +158,14 @@ stability and abstractness per component
 ```json
 {
   "src-yuliu": {
-    "A": 0.022,
-    "D": 0.228,
-    "I": 0.75,
+    "A": 0.02,
+    "D": 0.18,
+    "I": 0.8,
     "layer": "frameworks"
   },
   "src-yuliu-system": {
-    "A": 0.083,
-    "D": 0.917,
+    "A": 0.059,
+    "D": 0.941,
     "I": 0.0,
     "layer": "adapters"
   }
@@ -168,13 +174,13 @@ stability and abstractness per component
 
 ### MET-04
 
-D mean 0.57, variance 0.12
+D mean 0.56, variance 0.14
 
 ```json
 {
-  "mean": 0.573,
+  "mean": 0.56,
   "outliers": [],
-  "variance": 0.119
+  "variance": 0.145
 }
 ```
 
@@ -251,13 +257,13 @@ main holds 0 types and 1 branches
 
 ### TST-02
 
-0 test files exercise inner layers directly, 13 go through outer layers
+0 test files exercise inner layers directly, 20 go through outer layers
 
 ```json
 {
-  "test_files": 13,
+  "test_files": 20,
   "test_only_inner_layers": 0,
-  "tests_through_outer_layers": 13
+  "tests_through_outer_layers": 20
 }
 ```
 - To decide: Do business-rule tests call use cases directly, without UI, database or framework?
@@ -304,6 +310,8 @@ external libraries per layer; inner layers use 0
 ```json
 {
   "?": [
+    "AppKit",
+    "ApplicationServices",
     "PySide6",
     "builtins",
     "contextlib",
@@ -311,29 +319,40 @@ external libraries per layer; inner layers use 0
     "functools",
     "hashlib",
     "http",
+    "io",
     "json",
     "numpy",
+    "os",
     "pathlib",
     "plistlib",
     "pytest",
     "queue",
+    "shlex",
+    "shutil",
+    "subprocess",
     "sys",
     "threading",
     "time",
     "types",
+    "unittest",
     "uuid",
     "winreg",
     "zipfile"
   ],
   "adapters": [
+    "AppKit",
     "ApplicationServices",
     "Quartz",
     "__future__",
     "ctypes",
     "dataclasses",
+    "logging",
+    "pathlib",
+    "plistlib",
     "pynput",
     "subprocess",
     "sys",
+    "threading",
     "time",
     "typing",
     "uiautomation"
@@ -366,9 +385,9 @@ external libraries per layer; inner layers use 0
     "shutil",
     "socket",
     "sounddevice",
+    "stat",
     "subprocess",
-    "sys",
-    "tarfile"
+    "sys"
   ]
 }
 ```
@@ -380,8 +399,9 @@ change rate per component (boundaries belong between different rates)
 ```json
 {
   "commits_per_component": {
-    "packaging": 5,
-    "src-yuliu": 7
+    "packaging": 7,
+    "src-yuliu": 11,
+    "src-yuliu-system": 2
   },
   "window_days": 90
 }
@@ -435,3 +455,4 @@ decoupling mode: source-level (one deployable)
 - **CMP-01** (2026-12-26, lead-agent): 通过（v0.2 配置升级复核） Reason: 仍然是单用户桌面应用的同一类行为者：main_window 只负责设置/模型来源表单的展示与校验，hotkey_capture 负责按键录入控件，model_sources 只负责下载与解压，asr_service 只负责 OpenAI 兼容识别服务适配。新增逻辑按职责拆成独立模块，没有把多个行为者的规则合并进一个类。若以后增加团队策略、插件分发或托管服务管理，再按行为者拆分组件。
 - **CMP-01** (2026-12-26, lead-agent): 通过（v0.2 冲突检测/收尾修复复核） Reason: 仍是同一类使用者（单个桌面用户）的应用。新增的 hotkey_conflicts 只有纯规则与系统占用探测，asr.py 的 drain 与 controller 的 token 逻辑都属于现有识别/会话组件；main_window 新增的是同一设置表单的冲突提示，不是新行为者。app.py / main_window.py 变大已在 docs/06 作为 P3 可维护性改善列出，但不构成本轮架构阻塞。
 - **CMP-01** (2026-12-26, lead-agent): 通过（模型卡片双窗口复核） Reason: 仍是单个桌面用户的行为。model_cards 是纯数据/映射，model_windows 与 main_window 是同一用户界面的不同窗口视图，没有把多个行为者或访问策略混在一起。app.py 的卡操作方法只是把已有模型生命周期操作接到窗口事件；app 约 50 个方法、main_window 约 46 个方法，虽仍偏大，但已把模型配置 UI 分开。将下载任务/presenter 继续从 app 拆出已列入 docs/06 的 P3，不构成本轮阻塞。
+- **CMP-01** (2026-12-26, agent): 通过：本次 Windows 管理员权限检查与收尾纠错改动仍服务于同一类桌面用户，没有合并不同行为者的规则。 Reason: 平台令牌检查留在 system 适配层，权限建议由 app 的权限协调逻辑判定，main_window 只展示传入的文字；无新增跨层业务逻辑。app.py 与 main_window.py 规模偏大属既有维护性事项（docs/06 已列为 P3），本次未新增并行职责，不构成本轮阻塞。

@@ -683,7 +683,7 @@ class MainWindow(QMainWindow):
         elif state == "finalizing":
             set_inline_status(self.state_pill, "● 正在收尾", "info")
             self.state_title.setText("正在收尾…")
-            self.state_desc.setText("正在排空剩余尾音并完成本地修正，请稍候。焦点离开输入框会立即停止。")
+            self.state_desc.setText("正在排空剩余尾音并完成本地修正。期间若继续输入、点击或焦点离开，会停止改写输入框，但本地修正仍会完成并更新上次听写预览。")
             self.hero_orb.set_mode("finalizing")
         else:
             set_inline_status(self.state_pill, "待命", "neutral")
@@ -736,11 +736,20 @@ class MainWindow(QMainWindow):
         self.renew_perm_button.setVisible(visible)
         self.renew_perm_note.setVisible(visible)
 
-    def set_permission_status(self, ok: bool, message: str, *, can_request: bool = True) -> None:
+    def set_permission_status(
+        self, ok: bool, message: str, *, can_request: bool = True,
+        suggestion: str = "",
+    ) -> None:
         if ok:
-            self.perm_summary.setText("权限正常：可以读取输入焦点并监听全局快捷键。")
+            self.perm_summary.setText(
+                suggestion or "权限正常：可以读取输入焦点并监听全局快捷键。"
+            )
             self.perm_button.hide()
-            self.home_perm_hint.hide()
+            if suggestion:
+                self.home_perm_hint.setText(suggestion)
+                self.home_perm_hint.show()
+            else:
+                self.home_perm_hint.hide()
         else:
             self.perm_summary.setText(message or "需要辅助功能权限才能读取输入焦点并监听快捷键。")
             self.perm_button.setVisible(can_request)

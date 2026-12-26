@@ -88,6 +88,16 @@ class FakeCorrector:
                                  accepted, reason, 8.5, used, error)
 
 
+class BlockingCorrector(FakeCorrector):
+    def __init__(self):
+        super().__init__()
+        self.release = threading.Event()
+
+    def correct(self, req, timeout_ms):
+        assert self.release.wait(2.0)
+        return super().correct(req, timeout_ms)
+
+
 @pytest.fixture
 def env(monkeypatch):
     clock = Clock()
@@ -383,3 +393,72 @@ def test_final_correction_is_applied_after_stop(env):
     controller._on_tick()
     assert "在做" in inp.text
     assert controller.state == IDLE
+
+
+def test_local_correction_finishes_after_stop_when_user_activity_arrives(env):
+    controller, inp, capture, asr, clock, notices, states, previews, rejected = env
+    corrector = BlockingCorrector()
+    controller.set_corrector(corrector, ready=True)
+    assert controller._try_start("hold")
+    gen = controller._generation
+    controller._on_asr_update(gen, "我们在座项目汇报", False)
+    clock.advance(0.2)
+    controller._on_tick()
+    assert controller._pending_future is not None
+    controller.request_hold_stop()
+    assert controller.state == FINALIZING
+    # The user starts typing again after releasing F8 while the local model is
+    # still working. Its new text must be protected, but the model result must
+    # not be discarded along with the session.
+    inp.text += "接下来"
+    controller._on_user_activity()
+    assert controller.state == FINALIZING
+    assert controller._writes_blocked
+    controller._on_asr_update(gen, "我们在座项目汇报。", True)
+    corrector.release.set()
+    assert wait_until(lambda: controller._pending_future is not None and controller._pending_future.done())
+    for _ in range(4):
+        if controller.state == IDLE:
+            break
+        clock.advance(0.05)
+        controller._on_tick()
+        if controller.state == FINALIZING and controller._pending_future is not None:
+            assert wait_until(lambda: controller._pending_future.done())
+    assert controller.state == IDLE
+    assert "在做" in controller._transcript.display
+    assert "在做" in previews[-1]
+    assert inp.text == "我们在座项目汇报接下来"
+    assert any("继续完成本地修正" in message for message, _kind in notices)
+
+
+def test_focus_loss_after_stop_keeps_correcting_without_writing(env):
+    controller, inp, capture, asr, clock, notices, states, previews, rejected = env
+    corrector = BlockingCorrector()
+    controller.set_corrector(corrector, ready=True)
+    start(controller)
+    gen = controller._generation
+    controller._on_asr_update(gen, "我们在座项目汇报", False)
+    clock.advance(0.2)
+    controller._on_tick()
+    assert controller._pending_future is not None
+    controller.request_toggle()
+    inp.same = False
+    clock.advance(0.1)
+    controller._on_tick()
+    assert controller.state == FINALIZING
+    assert controller._writes_blocked
+    controller._on_asr_update(gen, "我们在座项目汇报。", True)
+    corrector.release.set()
+    assert wait_until(lambda: controller._pending_future is not None and controller._pending_future.done())
+    for _ in range(4):
+        if controller.state == IDLE:
+            break
+        clock.advance(0.05)
+        controller._on_tick()
+        if controller.state == FINALIZING and controller._pending_future is not None:
+            assert wait_until(lambda: controller._pending_future.done())
+    assert controller.state == IDLE
+    assert "在做" in controller._transcript.display
+    assert "在做" in previews[-1]
+    assert inp.text == "我们在座项目汇报"
+    assert any("继续完成本地修正" in message for message, _kind in notices)

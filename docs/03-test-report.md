@@ -224,3 +224,18 @@ PyInstaller 6.22.3 的 Windows onedir 构建成功（dist/Yuliu，约 193 MB）�
 - macOS runner：`macos-14` 立即报 “configuration macos-14-arm64-us-default is not supported”（macOS 14 runner 镜像退役）；改 `macos-latest` 后未获分配，改 `macos-15` 后从 18:48:18 UTC 排队到 19:03:19 UTC 被取消（15 分钟上限）。`release job` 因此被 skipped；Windows CI job success，macOS CI job 也未执行。GitHub status 当时显示 Actions operational，没有查到公开事故。
 - 因 release job 无法运行，使用已授权 GitHub API 手动创建并发布 Release `v0.3.0`（id 497624261，非 draft/pre，`/releases/latest` 返回 v0.3.0），附上上述 Actions Windows artifact 与 SHA-256 文本；Release notes 写明 macOS 未附的原因与重跑入口。HEAD 下载链接返回 200 / Content-Length 78374244，SHA-256 文本与本地文件一致。
 - 失败原因：上述 Windows CI 与 release workflow（run 51831688028 / 51831693315）均因 macOS job 被取消而 overall failure；更早的 4 个 run 是修正 runner 标签/重推 tag 时被替代的 cancelled 记录。为停止 macOS runner 分配失败拖累每次 push/tag：CI 默认只跑 windows-latest，workflow_dispatch 勾 `run_macos` 才跑 macos-15；release job 只依赖 windows，macOS 构建由仓库 Actions 变量 `ENABLE_MACOS=true` 或 workflow_dispatch 的 `build_macos` 开启，成功时 attach-macos 自动把 zip 加入同一 Release。v0.3.0 原 tag 不移动；新配置从后续 push/tag 生效，下次 CI 验证。
+
+## 15. Windows 非管理员热键与停止后继续纠错（2026-12-26）
+
+- **测试**：在项目声明依赖环境中运行完整 `python -m pytest -o addopts='' tests -q`（Windows，Qt offscreen）为 **115 passed, 5 skipped**，约 31.5 秒；其中与本改动直接相关的 7 个测试文件此前为 59 passed, 1 skipped。
+- **新增回归**：`tests/test_controller.py` 增加两项：① 长按 F8 停止后、最终 ASR 到达前用户继续输入并触发活动信号，`FINALIZING` 不中止，模型释放后显示“在做”，已输入的新内容保持原样；② 停止后焦点离开，最终修正同样完成、预览更新且原输入框不再接收退格。`tests/test_windows_hotkeys.py` 新增六项：切换键带 `MOD_NOREPEAT` 而长按键不带；系统重复延迟/周期换算；普通窗口用键状态结束长按；UIPI 下用重复心跳加静默结束；pynput 提前释放后忽略迟到的重复消息；原生热键启用时 pynput 回调不会重复发动作。
+- **原生 API 探针**（未占用默认热键；临时注册 `Ctrl+Alt+F23` / `F24`）：消息线程成功启动并注册，停止后同一组合可再次注册；向线程投递 `WM_HOTKEY` 并泵 Qt 事件后收到 `toggle`、`hold_start`；模拟重复心跳期间保持按住，停止心跳超过静默阈值后收到 `hold_release`。在非受限会话中用 `SendInput` 合成 F24 按下/松开，实际收到 `hold_start`、`hold_release`；合成 Ctrl+Alt+F23 后收到 `toggle`，结束后注册已释放。探针还验证了线程计时器必须经 `DispatchMessageW` 派发回调。脚本和临时依赖未纳入仓库。
+- **未验证范围**：探针使用合成按键，未完成真实物理按键、普通中等完整性账户与提升权限窗口的实机验收；macOS 原生行为没有实机复测。Windows UIPI 仍阻止普通权限进程向提升权限窗口注入 SendInput 字符，这是系统安全边界。
+- **文档**：同步更新 README、SECURITY、产品决定 D20/D21、架构第 15 节与项目审查的后续处理说明。
+
+## 16. Windows 管理员权限检查（2026-12-26）
+
+- **全量 pytest**：**121 passed, 5 skipped**（约 29 秒，Windows，Qt offscreen）。新增 `tests/test_windows_permissions.py` 六项：当前进程令牌检测的已提权、未提权、查询失败保底；未提权时应用仍启动快捷键并给出管理员建议、且不重复弹通知；已提权时不显示建议；权限摘要的提示显隐；诊断文本输出普通权限与管理员状态。
+- **真实检查**：当前测试会话的令牌为 High integrity，`WindowsInput.is_elevated()` 返回 `True`，与 `whoami /groups` 一致；`python -m yuliu --diagnose` 输出“Windows 运行权限: 管理员（已提权）”。未在标准权限的独立交互式会话中实机复核普通权限分支，该分支由 mock 的令牌检测结果覆盖。
+- **实现**：`WindowsInput.is_elevated()` 读取 `TokenElevation`；未提权时把建议作为常驻文字显示在首页与设置页，并在首次发现时显示警告通知；建议只影响提示，不阻止启动、不停止全局快捷键，也不覆盖现有权限失败状态。
+- **cleararch**：此前服务断开的原因是 Node 版 cleararch 0.5.1 缺少 Python MCP SDK 依赖（`cleararch mcp needs the MCP SDK`）。安装 `cleararch[mcp]==0.5.1` 后手动 stdio 握手成功，再通过 DSH 插件管理停用并启用该 server row 重连；`arch_context` / `arch_check` 在当前会话可用。

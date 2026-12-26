@@ -83,6 +83,7 @@ class DictationController(QObject):
         self._pending_future: Future | None = None
         self._pending_request: CorrectionRequest | None = None
         self._pending_started_at = 0.0
+        self._writes_blocked = False
         self._llm_failures_this_session = 0
         self._tick_count = 0
         self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="yuliu-llm")
@@ -165,8 +166,16 @@ class DictationController(QObject):
             self._request_stop()
 
     def _on_user_activity(self) -> None:
-        if self.state in (LISTENING, FINALIZING):
+        if self.state == LISTENING:
             self._abort("检测到键盘或鼠标操作，已结束本次听写", "info")
+        elif self.state == FINALIZING:
+            # Stopping recognition is not a request to discard the pending
+            # local correction. Protect any new input the user just produced,
+            # but keep correcting the captured transcript and publish a preview.
+            self._block_final_writes(
+                "检测到后续输入或点击，已停止写入输入框；正在继续完成本地修正。",
+                "info",
+            )
 
     # -- start / stop ----------------------------------------------------
     def _try_start(self, activation: str) -> bool:
@@ -224,6 +233,7 @@ class DictationController(QObject):
         self._pending_future = None
         self._pending_request = None
         self._pending_started_at = 0.0
+        self._writes_blocked = False
         self._llm_failures_this_session = 0
         self._last_level = 0.0
         self._metrics = {
@@ -345,11 +355,17 @@ class DictationController(QObject):
             except Exception:
                 pass
         if self._target is not None and not self.input.still_same(self._target):
-            self._abort("焦点已离开输入框，已停止听写", "warn")
-            return
+            if self.state == FINALIZING:
+                self._block_final_writes(
+                    "输入焦点已改变，已停止写入输入框；正在继续完成本地修正。",
+                    "info",
+                )
+            else:
+                self._abort("焦点已离开输入框，已停止听写", "warn")
+                return
         # A full AX/UIA read is more expensive. It refreshes the caret anchor
         # and catches focus moves inside the same native window.
-        if self._tick_count % 4 == 0:
+        if self._tick_count % 4 == 0 and not self._writes_blocked:
             if not self._refresh_target():
                 return
         if self.state == LISTENING:
@@ -389,9 +405,21 @@ class DictationController(QObject):
         except Exception:
             return True  # transient probe failure; the cheap focus check still runs
         if not info.editable:
+            if self.state == FINALIZING:
+                self._block_final_writes(
+                    "焦点已离开可编辑输入框，已停止写入；正在继续完成本地修正。",
+                    "info",
+                )
+                return True
             self._abort("焦点已离开可编辑输入框，已停止听写", "warn")
             return False
         if self._target.token and info.token and info.token != self._target.token:
+            if self.state == FINALIZING:
+                self._block_final_writes(
+                    "输入焦点已改变，已停止写入输入框；正在继续完成本地修正。",
+                    "info",
+                )
+                return True
             self._abort("输入焦点已改变，已停止听写", "warn")
             return False
         self._target = info
@@ -504,13 +532,32 @@ class DictationController(QObject):
         if state is None or self._frozen:
             return
         desired = state.display
+        if self._writes_blocked:
+            # Keep the final local correction visible in the preview, but do
+            # not send backspaces into a field that may contain newer input.
+            if desired != self._inserted:
+                self._inserted = desired
+                self.preview_changed.emit(desired)
+            return
         if desired == self._inserted:
             return
         plan = compute_edit(self._inserted, desired)
         if plan.backspaces > MAX_BACKSPACES_PER_UPDATE:
+            if self.state == FINALIZING:
+                self._block_final_writes(
+                    "识别文本改动过大，已停止写入输入框；正在继续完成本地修正。",
+                    "warn",
+                )
+                return
             self._abort("识别文本发生大幅改写，已停止以保护输入内容", "warn")
             return
         if self._target is None or not self.input.still_same(self._target):
+            if self.state == FINALIZING:
+                self._block_final_writes(
+                    "输入焦点已改变，已停止写入输入框；正在继续完成本地修正。",
+                    "info",
+                )
+                return
             self._abort("输入焦点已改变，已停止听写", "warn")
             return
         self._hotkeys.begin_injection()
@@ -524,6 +571,12 @@ class DictationController(QObject):
             ok = False
             logger.warning("input_injection_failed type=%s", type(exc).__name__)
             self._hotkeys.end_injection()
+            if self.state == FINALIZING:
+                self._block_final_writes(
+                    "写入输入框失败，已停止写入；正在继续完成本地修正。",
+                    "warn",
+                )
+                return
             self._abort("写入输入框失败，已停止听写：" + str(exc)[:120], "error")
             return
         self._hotkeys.end_injection()
@@ -550,6 +603,14 @@ class DictationController(QObject):
             return
         if not self._llm_active() or self._transcript.final_complete:
             self._finish_now()
+
+    def _block_final_writes(self, message: str, kind: str = "info") -> None:
+        if self.state != FINALIZING or self._writes_blocked:
+            return
+        self._writes_blocked = True
+        self._metrics["final_writes_blocked"] = True
+        logger.info("final_writes_blocked generation=%s", self._generation)
+        self.notice.emit(message, kind)
 
     def _abort(self, reason: str, kind: str = "info") -> None:
         if self.state == IDLE:

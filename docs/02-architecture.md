@@ -64,7 +64,7 @@
 - 模型为 X-ASR-zh-en 480 ms 流式 Zipformer transducer，int8 encoder/joiner，自带标点与英文大小写，中英混说，Apache-2.0。由 `sherpa_onnx.OnlineRecognizer.from_transducer` 加载，`model_type="zipformer2"`，greedy 解码，端点检测关闭。
 - 音频来自 `sounddevice.InputStream`：优先 16 kHz、单声道、float32、100 ms 块；设备拒绝 16 kHz 时用其原生采样率并在回调里线性重采样到 16 kHz。
 - 部分结果：worker 在识别文本变化时发出 `AsrEvent`，经 `_AsrBridge` 的 Qt 信号排队到主线程；当前完整结果成为 `raw`。
-- 最终结果：停止时先关闭音频流，然后把哨兵对象排在音频队列已有块之后；worker 处理完队列，再按 100 ms 步进补 1.5 秒尾静音（`FINAL_DRAIN_SECONDS`），每步尽量解码，有新文本就作为部分结果发出，最后 `input_finished()` 并发出 `final=True`。如果 4.0 秒内没有 final，控制器才把当前 raw 当作最终文本继续收尾。收尾期间重复按切换键不再强制跳过；继续输入/点击或焦点离开仍会触发安全冻结。
+- 最终结果：停止时先关闭音频流，然后把哨兵对象排在音频队列已有块之后；worker 处理完队列，再按 100 ms 步进补 1.5 秒尾静音（`FINAL_DRAIN_SECONDS`），每步尽量解码，有新文本就作为部分结果发出，最后 `input_finished()` 并发出 `final=True`。如果 4.0 秒内没有 final，控制器才把当前 raw 当作最终文本继续收尾。收尾期间重复按切换键不再强制跳过；若继续输入、点击或焦点离开，控制器只停止向目标输入框写入，不会中止收尾，已排队/在途的最终修正继续完成并更新预览。
 - 不用 VAD/自动端点判定“用户说完”；用户通过切换键或松开长按键明确结束。
 - 模型加载与预热（解码 0.25 秒静音）在后台任务中完成，避免第一次热键才加载。
 
@@ -109,10 +109,11 @@
 
 用户的原有文字、光标之前的内容、剪贴板都属于用户，不读取、不改写。会话结束/中止后 `_frozen=True`，不再写入；迟到的 worker 结果因 generation 不匹配被忽略。
 
-边界：应用不知道目标控件是否截断、自动格式化或自动补全，也无法接管它的撤销栈。如果目标行为与我们以为的写入不一致，后续差异会按 `_inserted` 计算而可能出错；因此任何实际用户键鼠/焦点变化都会立即冻结，合成失败则中止。首版没有“撤销整段会话”的承诺。
+边界：应用不知道目标控件是否截断、自动格式化或自动补全，也无法接管它的撤销栈。如果目标行为与我们以为的写入不一致，后续差异会按 `_inserted` 计算而可能出错；因此聆听时任何实际用户键鼠/焦点变化都会立即冻结并中止会话。停止后的收尾阶段，`_writes_blocked` 只冻结向目标输入框的写入：本地修正、`TranscriptState` 和 `preview_changed` 继续更新，主窗口“上次听写”的复制内容也是最终结果；这次不再向可能已有新内容的输入框发送退格或文字。合成失败在聆听时中止会话，在收尾时同样只冻结写入。首版没有“撤销整段会话”的承诺。
 
 ### 4.2 Windows
 
+- 全局快捷键由 `src/yuliu/system/windows_hotkeys.py` 的独立消息线程经 `RegisterHotKey` 注册与分发，不依赖管理员进程的低级键盘钩子。切换键含 `MOD_NOREPEAT`，每次物理按下只产生一个 `WM_HOTKEY`；长按 `F8` 保留系统自动重复，普通窗口通过定时读取 `GetAsyncKeyState` 和 pynput 的 key-up 快速结束，若 UIPI 隐藏键状态，则用自动重复作为“仍按住”的心跳，静默超过系统重复延迟加余量即判定松开。pynput 继续负责键盘/鼠标活动信号和原生注册失败时的回退；原生可用时不再重复发出切换/长按动作。设置页录入快捷键期间会暂停系统注册，保存或取消后再注册，避免系统抢先消费录入按键。原生注册失败会发出提示并退回 pynput 监听。
 - 前台窗口、线程焦点与 caret 句柄由 `GetForegroundWindow` / `GetGUIThreadInfo` 快速获取，用于每 80 ms 的 `still_same()` 廉价校验。
 - 启动前和约每 320 ms 用 `uiautomation` 的 `GetFocusedControl()` 检查：ControlType 为 Edit/Document/ComboBox、IsEnabled、HasKeyboardFocus、ValueIsReadOnly 不为 True、IsPassword 为 False。不报告只读属性时仅视为未知，不直接拒绝，但明确报告只读或密码时会拒绝。
 - Caret 位置来自 UIA TextPattern 选中范围的最后一组边界矩形；取不到时退回控件外接矩形附近。UIA/Win32 返回物理屏幕像素，`overlay.physical_to_qt()` 用当前显示器矩形与 Qt 逻辑 geometry/devicePixelRatio 映射到逻辑坐标（本机 3840×2160 物理 / 1920×1080 逻辑、DPR 2）。
@@ -175,7 +176,7 @@
 | asr.py / audio.py | 流式识别 worker、WAV 工具与麦克风采集 |
 | correction.py / local_llm.py | 本地模型请求、响应守卫、运行时下载、llama-server 管理 |
 | models.py | 模型目录、固定哈希、Range 下载器与校验 |
-| system/ | Windows UIA+SendInput、macOS AX+pynput、空实现与 CaretInfo |
+| system/ | Windows UIA+SendInput+RegisterHotKey 全局热键、macOS AX+pynput、空实现与 CaretInfo |
 | hotkeys.py | 切换连击与长按状态机、注入事件抑制、键鼠活动信号 |
 | config.py / paths.py | 配置与数据/模型目录解析 |
 | diagnostics.py | 只读诊断（无正文） |
@@ -216,6 +217,8 @@
 
 ## 11. 停止收尾与快捷键冲突检测（2026-12-26）
 
+以下为本轮当时的行为记录；其中“收尾期间用户活动立即中止”和“Windows 全局热键只用 pynput 监听、不消费”已在第 15 节更新。
+
 - **尾音截断根因**：旧 AsrWorker 只在停止后补 0.24 秒静音。用真实 480 ms 模型把 zh_daily.wav 截短 0.2–1.0 秒再送入时，0.24 秒尾静音会丢句尾字：截短 1.0 秒时只得到“带上水和”，尾静音加到 1.2–1.5 秒才得到“…带上水和雨伞”。1.5 秒与 2.5 秒尾静音在 zh_daily、mixed 的 15 个切点结果一致。
 - **收尾行为**：worker 在收到哨兵后把尾静音按 100 ms 步进喂入，每步发送变化的部分结果，最后才发 `final=True`；所以停止后文字还能继续补出。控制器的最终 ASR 等待预算从 2.2 秒改为 4.0 秒（`ASR_FINAL_GRACE_SECONDS`），覆盖队列残留、1.5 秒尾音和最终解码；收尾阶段重复 `request_toggle()` 只显示“正在完成最后的识别与修正，请稍候…”，不调用任何 force finish。`shutdown()`、焦点变化、键盘/鼠标活动与写入失败的冻结规则不变。
 - **服务模式**：`ServiceAsrWorker` 仍在停止时对全部累计音频发最终请求；4.0 秒控制器预算给 1.8 秒请求超时之外的常规网络留出余量。服务仍是伪流式（见第 10 节与审查报告）。
@@ -233,3 +236,18 @@
 - **服务地址默认值**：识别默认 http://127.0.0.1:8000/v1、模型名 whisper-1；修正默认 http://127.0.0.1:11434/v1、模型名 yuliu-local。编辑时各地址字段拥有各自的默认，不会把服务 URL 串到下载 URL 输入框。服务 URL、服务模型名为空都回退各自默认；服务请求仍走第 10 节的 OpenAI 兼容协议与 API key 环境变量。
 - **设为当前/配置/删除**：卡片操作通过 App 的 use/add/update/delete_model_card 修改配置后调用 _on_settings_saved() 保存与刷新；状态改变由 MainWindow.model_state_changed 信号刷新窗口，避免显示旧状态。删除当前卡片时 apply_card(default) 回到默认本地模型；删除非当前只改列表。配置卡片使用同一 CardEditorDialog，可看到已下载模型下拉列表、URL 和默认值。
 - **边界**：默认服务 URL 只是本地约定，仍需对应服务实际运行；自定义 URL 与本地模型的完整性、许可由用户负责。默认卡片/同名本地模型选择在 UI 中可能视觉重复，但路径与列表项可区分。该窗只管理模型/服务，不改快捷键或其他设置。
+
+## 15. Windows 非管理员热键与停止后继续纠错（2026-12-26）
+
+- **Windows 全局快捷键**：`HotkeyManager.start()` 在 win32 上先启动 `WindowsHotkeyListener`。它使用带消息队列的独立守护线程调用 `RegisterHotKey`；切换键注册为 `MOD_CONTROL/MOD_ALT/… | MOD_NOREPEAT`，由系统交付一次 `WM_HOTKEY`；长按键不带 `MOD_NOREPEAT`，重复消息用于 UIPI 下的按住心跳。消息线程用 `SetTimer` 周期检查松开，Timer 回调必须由 `DispatchMessageW` 派发，否则 `GetMessageW` 会取到消息却不调用回调。
+- **松开判定**：`HoldReleaseTracker` 在普通窗口轮询 `GetAsyncKeyState`，曾观察到键按下后，下一次读不到即结束长按；如果从未观察到按下（例如 UIPI 阻断了键状态），则以系统键盘重复延迟、重复周期和 `0.18 s` 余量作为判据。收到 pynput 的真实 key-up 时可以提前结束；释放后有 `0.06 s` 冷却，避免已经排队的重复 `WM_HOTKEY` 重新启动会话。
+- **回退与设置捕获**：原生注册失败（例如组合已被占用）会记录警告、发出错误提示并保留 pynput 监听；没有在真实桌面上验证该回退能否覆盖所有错误码。快捷键录入期间 `set_capture_mode(True)` 会停止系统注册并让 pynput 忽略按键，退出录入或保存新绑定后再注册，确保配置界面能收到用户按下的组合。
+- **停止后的继续纠错**：`FINALIZING` 阶段收到用户键鼠活动、焦点变化或写入失败时，不再调用 `_abort()`。`_writes_blocked` 会阻止继续向目标输入框注入（退格/文字），但定时器继续排空 ASR、最终修正继续推进，`_apply_desired()` 把修正后的文本通过 `preview_changed` 更新主窗口“上次听写”和复制内容；会话在最终修正完成或预算耗尽后正常回到 IDLE。聆听阶段的用户活动与焦点变化仍立即中止会话。
+- **已知边界**：以上解决的是全局快捷键检测/控制对普通权限低级钩子的依赖。Windows UIPI 仍禁止普通权限进程向以管理员运行的窗口注入 SendInput 文字；要在该窗口完成输入，目标程序应以普通权限运行，或让语流也以相同权限运行。真正的管理员窗口前台与物理按键组合尚未在本机自动化验证。
+
+## 16. Windows 管理员权限检查（2026-12-26）
+
+- `src/yuliu/system/windows.py` 的 `is_process_elevated()` 通过当前进程令牌的 `TokenElevation` 判断是否已提权，而不是只看账户是否属于 Administrators 组；`WindowsInput.is_elevated()` 对外暴露该结果。令牌查询失败按未提权处理，不阻止应用启动。
+- `YuliuApp._refresh_permissions()` 在 Windows 且输入权限正常时记录 `windows_elevation`；未提权则以常驻建议显示在首页提示和设置页权限摘要中，并在首次发现时显示一次警告通知。建议明确说明普通权限应用仍可用，只有需要向以管理员身份运行的应用写入时才建议以管理员身份重新运行，且不将快捷键标记为失败。检测到已提权时沿用原有权限正常摘要，不给出该建议。
+- `diagnostics.collect()` 的 `input_permission.elevated` 与 `format_text()` 的“Windows 运行权限”行同步显示已提权或普通权限状态；`--diagnose` 可在不启动窗口时核对。
+- 设计上不禁用非管理员模式的全局快捷键；这与第 15 节一致。管理员检查只提供权限建议，Windows UIPI 的文字注入边界仍由 Windows 控制。

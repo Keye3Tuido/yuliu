@@ -4,9 +4,12 @@ from __future__ import annotations
 import sys
 import time
 import re
+import logging
 from typing import Iterable
 
 from PySide6.QtCore import QObject, Signal
+
+logger = logging.getLogger("yuliu")
 
 MODIFIER_TOKENS = {"ctrl", "alt", "shift", "cmd"}
 _ALIASES = {
@@ -151,6 +154,9 @@ class HotkeyManager(QObject):
         self._keyboard_listener = None
         self._mouse_listener = None
         self._running = False
+        self._native_hotkeys = None
+        self._native_hotkeys_active = False
+        self._native_hold_down = False
 
     def update_bindings(self, toggle_spec: str, hold_key: str, hold_enabled: bool) -> None:
         parsed = parse_shortcut(toggle_spec)
@@ -161,6 +167,12 @@ class HotkeyManager(QObject):
         self._pressed.clear()
         self._toggle_latched = False
         self._hold_down = False
+        self._native_hold_down = False
+        if self._running and sys.platform == "win32" and not self._capture_mode:
+            self._stop_native_hotkeys()
+            error = self._start_native_hotkeys()
+            if error:
+                self.error.emit(error)
 
     def set_capture_mode(self, active: bool) -> None:
         """Ignore global hotkeys while the user is recording a new shortcut."""
@@ -168,6 +180,17 @@ class HotkeyManager(QObject):
         self._pressed.clear()
         self._toggle_latched = False
         self._hold_down = False
+        self._native_hold_down = False
+        if self._running and sys.platform == "win32":
+            if self._capture_mode:
+                # The settings window captures real keys through Qt. A global
+                # RegisterHotKey registration would consume them before Qt sees
+                # them, so pause the native registration while recording.
+                self._stop_native_hotkeys()
+            elif not self._native_hotkeys_active:
+                error = self._start_native_hotkeys()
+                if error:
+                    self.error.emit(error)
 
     def set_session_active(self, active: bool) -> None:
         self._session_active = bool(active)
@@ -199,12 +222,14 @@ class HotkeyManager(QObject):
         combo_ready = set(self._toggle).issubset(self._pressed)
         if combo_ready and not self._toggle_latched:
             self._toggle_latched = True
-            self.toggle.emit()
+            if not self._native_hotkeys_active:
+                self.toggle.emit()
             return
         if self._hold_enabled and token == self._hold:
             if not self._hold_down:
                 self._hold_down = True
-                self.hold_started.emit()
+                if not self._native_hotkeys_active:
+                    self.hold_started.emit()
             return
         # Modifier prefixes may belong to the stop shortcut; wait for a real key.
         if token in MODIFIER_TOKENS or token in {"caps_lock", "num_lock", "scroll_lock"}:
@@ -220,7 +245,12 @@ class HotkeyManager(QObject):
             self._toggle_latched = False
         if self._hold_down and token == self._hold:
             self._hold_down = False
-            self.hold_released.emit()
+            if self._native_hotkeys_active:
+                native = self._native_hotkeys
+                if native is not None:
+                    native.release_early("hold")
+            else:
+                self.hold_released.emit()
 
     def _on_press(self, key: object, injected: bool | None = None) -> None:
         try:
@@ -240,9 +270,67 @@ class HotkeyManager(QObject):
         if pressed and self._session_active:
             self.user_activity.emit()
 
+    # -- Windows native hotkeys ------------------------------------------
+    def _on_native_toggle(self) -> None:
+        if self._native_hotkeys_active and not self._capture_mode:
+            self.toggle.emit()
+
+    def _on_native_hold_start(self) -> None:
+        if not self._native_hotkeys_active or self._capture_mode:
+            return
+        if not self._native_hold_down:
+            self._native_hold_down = True
+            self.hold_started.emit()
+
+    def _on_native_hold_release(self) -> None:
+        if not self._native_hold_down:
+            return
+        self._native_hold_down = False
+        self.hold_released.emit()
+
+    def _start_native_hotkeys(self) -> str:
+        """Register Windows system hotkeys; return an error text on fallback."""
+        self._native_hotkeys_active = False
+        self._native_hold_down = False
+        try:
+            from .system.windows_hotkeys import WindowsHotkeyListener
+            native = WindowsHotkeyListener(
+                self._toggle,
+                (self._hold,) if self._hold_enabled else None,
+                on_toggle=self._on_native_toggle,
+                on_hold_start=self._on_native_hold_start,
+                on_hold_release=self._on_native_hold_release,
+            )
+        except Exception as exc:
+            logger.warning("windows_hotkeys_unavailable type=%s", type(exc).__name__)
+            return "Windows 全局快捷键不可用，已回退到键盘监听。"
+        if native.start():
+            self._native_hotkeys = native
+            self._native_hotkeys_active = True
+            return ""
+        error = native.last_error or "Windows 全局快捷键启动失败。"
+        logger.warning("windows_hotkeys_start_failed reason=%s", error)
+        self._native_hotkeys = None
+        return error + "已回退到键盘监听；在管理员窗口前可能无法响应。"
+
+    def _stop_native_hotkeys(self) -> None:
+        self._native_hotkeys_active = False
+        self._native_hold_down = False
+        native = self._native_hotkeys
+        self._native_hotkeys = None
+        if native is not None:
+            try:
+                native.stop()
+            except Exception:
+                pass
+
     def start(self) -> bool:
         if self._running:
             return True
+        self._running = True
+        native_error = ""
+        if sys.platform == "win32":
+            native_error = self._start_native_hotkeys()
         if sys.platform == "darwin":
             # pynput initializes Carbon input sources on a worker, which traps
             # rather than raising a Python exception on recent macOS releases.
@@ -254,11 +342,16 @@ class HotkeyManager(QObject):
                 self._running = True
             except Exception as exc:
                 self.error.emit(f"无法启动 macOS 全局快捷键：{exc}")
+                self._running = False
             return self._running
         try:
             from pynput import keyboard, mouse
         except Exception as exc:
+            if self._native_hotkeys_active:
+                logger.warning("pynput_unavailable type=%s", type(exc).__name__)
+                return True
             self.error.emit(f"无法加载全局键盘监听：{exc}")
+            self._running = False
             return False
         try:
             self._keyboard_listener = keyboard.Listener(on_press=self._on_press, on_release=self._on_release)
@@ -267,14 +360,27 @@ class HotkeyManager(QObject):
             self._mouse_listener = mouse.Listener(on_click=self._on_click)
             self._mouse_listener.daemon = True
             self._mouse_listener.start()
-            self._running = True
         except Exception as exc:
+            if self._native_hotkeys_active:
+                logger.warning("pynput_listener_unavailable type=%s", type(exc).__name__)
+                self._stop_pynput_listeners()
+                return True
             self.error.emit(f"无法启动全局快捷键：{type(exc).__name__}")
             self.stop()
-        return self._running
+            return False
+        if native_error:
+            self.error.emit(native_error)
+        return True
 
     def stop(self) -> None:
         self._running = False
+        self._stop_native_hotkeys()
+        self._stop_pynput_listeners()
+        self._pressed.clear()
+        self._hold_down = self._toggle_latched = False
+        self._native_hold_down = False
+
+    def _stop_pynput_listeners(self) -> None:
         for listener in (self._keyboard_listener, self._mouse_listener):
             try:
                 if listener is not None:
@@ -283,5 +389,3 @@ class HotkeyManager(QObject):
                 pass
         self._keyboard_listener = None
         self._mouse_listener = None
-        self._pressed.clear()
-        self._hold_down = self._toggle_latched = False

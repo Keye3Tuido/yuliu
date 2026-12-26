@@ -59,6 +59,11 @@ from .asr_service import ServiceAsr
 
 logger = logging.getLogger("yuliu")
 
+WINDOWS_ADMIN_ADVICE = (
+    "当前未以管理员身份运行。Windows 不允许普通权限程序向以管理员身份运行的应用写入文字；"
+    "若要在这些应用中听写，建议以管理员身份重新运行语流。普通权限应用仍可正常使用。"
+)
+
 
 class TaskRunner(QObject):
     """Run model/backend work on daemon threads and marshal results to Qt."""
@@ -142,6 +147,8 @@ class YuliuApp(QObject):
         self._hotkeys_disabled = os.environ.get("YULIU_DISABLE_HOTKEYS") == "1"
         self._quitting = False
         self._tray_hint_shown = False
+        self._admin_hint_shown = False
+        self._windows_elevated: bool | None = None
         self._perm_polls = 0
         self._renew_sent = False
         self._perm_timer = QTimer(self)
@@ -336,6 +343,7 @@ class YuliuApp(QObject):
 
     def _refresh_permissions(self) -> bool:
         self._can_request_permissions = False
+        admin_suggestion = ""
         try:
             if YuliuApp._is_mac_source_run():
                 ok, message = False, "请双击 Yuliu.command，以独立的语流应用启动。请勿授权终端。"
@@ -353,7 +361,22 @@ class YuliuApp(QObject):
                 ok, message = False, "辅助功能已授权，但全局快捷键启动失败。请点击“重新检查”重试。"
         if not self._can_request_permissions:
             self._perm_timer.stop()
-        self.window.set_permission_status(ok, message, can_request=self._can_request_permissions)
+        if sys.platform == "win32" and ok:
+            try:
+                elevated = bool(self._input.is_elevated())
+            except Exception:
+                elevated = False
+            self._windows_elevated = elevated
+            logger.info("windows_elevation elevated=%s", elevated)
+            if not elevated:
+                admin_suggestion = WINDOWS_ADMIN_ADVICE
+        self.window.set_permission_status(
+            ok, message, can_request=self._can_request_permissions,
+            suggestion=admin_suggestion,
+        )
+        if admin_suggestion and not getattr(self, "_admin_hint_shown", False):
+            self.window.show_notice(admin_suggestion, "warn")
+            self._admin_hint_shown = True
         if sys.platform == "darwin":
             self.window.set_renew_visible(self._can_request_permissions and self._renew_sent is not True)
         return ok

@@ -12,6 +12,8 @@ KEYEVENTF_KEYUP = 0x0002
 KEYEVENTF_UNICODE = 0x0004
 INPUT_KEYBOARD = 1
 VK_BACK = 0x08
+TOKEN_QUERY = 0x0008
+TOKEN_ELEVATION = 20
 
 
 class _MOUSEINPUT(ctypes.Structure):
@@ -59,6 +61,10 @@ class _GUITHREADINFO(ctypes.Structure):
         ("hwndCaret", wintypes.HWND),
         ("rcCaret", wintypes.RECT),
     ]
+
+
+class _TOKEN_ELEVATION(ctypes.Structure):
+    _fields_ = [("TokenIsElevated", wintypes.DWORD)]
 
 
 _user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -110,6 +116,49 @@ def _send_backspaces(count: int) -> None:
         time.sleep(0.016)
 
 
+def _current_token_is_elevated() -> bool:
+    """Return the current process token's TokenElevation flag."""
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32.GetCurrentProcess.argtypes = []
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    advapi32.OpenProcessToken.argtypes = [
+        wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)
+    ]
+    advapi32.OpenProcessToken.restype = wintypes.BOOL
+    advapi32.GetTokenInformation.argtypes = [
+        wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p,
+        wintypes.DWORD, ctypes.POINTER(wintypes.DWORD),
+    ]
+    advapi32.GetTokenInformation.restype = wintypes.BOOL
+    token = wintypes.HANDLE()
+    if not advapi32.OpenProcessToken(
+        kernel32.GetCurrentProcess(), TOKEN_QUERY, ctypes.byref(token)
+    ):
+        return False
+    try:
+        elevation = _TOKEN_ELEVATION()
+        returned = wintypes.DWORD()
+        if not advapi32.GetTokenInformation(
+            token, TOKEN_ELEVATION, ctypes.byref(elevation),
+            ctypes.sizeof(elevation), ctypes.byref(returned),
+        ):
+            return False
+        return bool(elevation.TokenIsElevated)
+    finally:
+        kernel32.CloseHandle(token)
+
+
+def is_process_elevated() -> bool:
+    """Return whether the current Windows process is running elevated."""
+    try:
+        return _current_token_is_elevated()
+    except Exception:
+        return False
+
+
 class WindowsInput:
     name = "windows"
     _EDIT_ROLES = {"EditControl", "DocumentControl", "ComboBoxControl"}
@@ -145,6 +194,9 @@ class WindowsInput:
     # -- permissions -----------------------------------------------------
     def permissions_ok(self) -> tuple[bool, str]:
         return True, ""
+
+    def is_elevated(self) -> bool:
+        return is_process_elevated()
 
     def prompt_permissions(self) -> None:
         return
