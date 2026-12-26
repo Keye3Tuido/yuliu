@@ -33,12 +33,18 @@ final class Recognizer implements AutoCloseable {
                 } finally { if (tmp.exists()) tmp.delete(); }
             }
         }
+        start(dir);
+    }
+
+    Recognizer(File dir) throws IOException { start(dir); }
+
+    private void start(File dir) throws IOException {
         System.loadLibrary("recognizer");
         handle = create(dir.getAbsolutePath());
         if (handle == 0) throw new IOException("无法启动离线识别");
     }
 
-    private static boolean valid(File path, String expected, byte[] buffer) throws IOException, GeneralSecurityException {
+    static boolean valid(File path, String expected, byte[] buffer) throws IOException, GeneralSecurityException {
         MessageDigest sum = MessageDigest.getInstance("SHA-256");
         try (FileInputStream in = new FileInputStream(path)) {
             for (int n; (n = in.read(buffer)) != -1; ) sum.update(buffer, 0, n);

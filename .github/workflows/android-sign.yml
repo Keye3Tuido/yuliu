@@ -1,0 +1,103 @@
+name: Android signed APK
+
+"on":
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.repository_id == '1511673686' && github.ref == 'refs/heads/main' && github.actor_id == '128499322'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Prepare SDK and pinned speech header
+        run: |
+          set -euo pipefail
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.2.12479018'
+          python3 -m venv .venv
+          # Linux wheels omit the native header. The builder verifies its SHA-256 before clang runs.
+          header="$RUNNER_TEMP/include/sherpa-onnx/c-api/c-api.h"
+          mkdir -p "$(dirname "$header")"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --header 'Accept: application/vnd.github.raw+json' --retry 3 --max-time 90 'https://api.github.com/repos/k2-fsa/sherpa-onnx/contents/sherpa-onnx/c-api/c-api.h?ref=v2.0.4' -o "$header"
+      - name: Build with a disposable development identity, without access to release secrets
+        env:
+          YULIU_ASR_DIR: ${{ runner.temp }}/models/asr/x-asr-480ms-zh-en-punct
+          YULIU_SHERPA_INCLUDE: ${{ runner.temp }}/include
+        run: |
+          set -euo pipefail
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
+          PYTHONPATH=src .venv/bin/python - <<'PY'
+          import os
+          from pathlib import Path
+          from yuliu.models import ASR_MODEL, fetch_file
+          for asset in ASR_MODEL.files:
+              fetch_file(asset, Path(os.environ["RUNNER_TEMP"]) / "models")
+          PY
+          .venv/bin/python android/build.py
+          sha256sum build/yuliu-android/Yuliu-Android-arm64.apk >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: android-candidate
+          path: build/yuliu-android/Yuliu-Android-arm64.apk
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  sign:
+    if: github.ref == 'refs/heads/main' && github.triggering_actor == github.repository_owner
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release
+    steps:
+      # No checkout, source scripts or dependency installation in this job.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: android-candidate
+          path: candidate
+      - name: Check candidate before opening the keystore
+        run: |
+          set -euo pipefail
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          apk="candidate/Yuliu-Android-arm64.apk"
+          "$bt/apksigner" verify "$apk"
+          "$bt/zipalign" -c -P 16 4 "$apk"
+          permissions=$("$bt/aapt" dump permissions "$apk")
+          [[ "$permissions" == *'package: io.yuliu.mobile'* && "$permissions" == *android.permission.INTERNET* ]]
+          "$bt/aapt2" dump xmltree --file AndroidManifest.xml "$apk" | awk '/networkSecurityConfig/ {found=1} END {exit !found}'
+          "$bt/aapt2" dump xmltree --file res/xml/local_network.xml "$apk" | awk '/cleartextTrafficPermitted/ && /false$|0x0$/ {secure=1} END {exit !secure}'
+      - name: Sign and verify the pinned Android certificate
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          : "${ANDROID_KEYSTORE_BASE64:?Missing release keystore}" "${ANDROID_STORE_PASSWORD:?Missing release password}"
+          key=$(mktemp "$RUNNER_TEMP/keystore.XXXXXXXX")
+          trap 'rm -f -- "${key:?}"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$key"
+          unset ANDROID_KEYSTORE_BASE64
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          "$bt/apksigner" sign --ks "$key" --ks-key-alias android-release \
+            --ks-pass env:ANDROID_STORE_PASSWORD --key-pass env:ANDROID_STORE_PASSWORD \
+            --out 'Yuliu-Android-arm64.apk' 'candidate/Yuliu-Android-arm64.apk'
+          unset ANDROID_STORE_PASSWORD
+          certs=$("$bt/apksigner" verify --print-certs 'Yuliu-Android-arm64.apk')
+          fingerprint=$(awk '/certificate SHA-256 digest:/{print $NF}' <<< "$certs")
+          test "$fingerprint" = '121d3fc4309bd1e48a463af5aa7ca49ded530e0e2e797f2f3c18d2a8365b3385'
+          "$bt/zipalign" -c -P 16 4 'Yuliu-Android-arm64.apk'
+          sha256sum 'Yuliu-Android-arm64.apk' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: android-signed
+          path: Yuliu-Android-arm64.apk
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0

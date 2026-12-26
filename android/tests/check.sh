@@ -12,20 +12,27 @@ test -s "$APP" || { echo "Build the Android app first: $APP" >&2; exit 1; }
 apksigner verify "$APP"
 zipalign -c -P 16 4 "$APP"
 permissions=$(aapt dump permissions "$APP")
-if [[ "$permissions" == *android.permission.INTERNET* ]]; then
-    echo "Offline app unexpectedly requests INTERNET" >&2; exit 1
-fi
+[[ "$permissions" == *android.permission.INTERNET* ]] || { echo "Missing permission for model downloads" >&2; exit 1; }
+aapt2 dump xmltree --file res/xml/local_network.xml "$APP" | awk '/cleartextTrafficPermitted/ && /false$|0x0$/ {secure=1} END {exit !secure}'
 python3 - "$APP" <<'PY'
-import hashlib, sys, zipfile
+import hashlib, sys, zipfile, json
 from pathlib import Path
 sys.path.insert(0, str(Path("src").resolve()))
-from yuliu.models import ASR_MODEL
+from yuliu.models import ASR_MODEL, LLM_MODEL
 
 expected = {Path(m.path).name: m.sha256 for m in ASR_MODEL.files}
 with zipfile.ZipFile(sys.argv[1]) as apk:
     names = apk.namelist()
     if len(set(names)) != len(names) or "assets/fixture.pcm" in names:
         raise SystemExit("Duplicate APK entries or test audio in app")
+    desktop = Path("assets/icon.png").read_bytes()
+    assert any(x.endswith("/voice_icon.png") and apk.read(x) == desktop for x in names)
+    assert not any(n.endswith(".gguf") for n in names)
+    assert "lib/arm64-v8a/libcorrector.so" in names and apk.read("assets/llama-LICENSE.txt")
+    models=json.loads(apk.read("assets/models.json"))
+    for kind,model in (("speech",ASR_MODEL),("fix",LLM_MODEL)):
+        assert models[kind]["title"] == model.title
+        assert models[kind]["files"] == [{"name":Path(f.path).name,"sha256":f.sha256,"size":f.size,"urls":list(f.urls)} for f in model.files]
     rows = apk.read("assets/model.sha256").decode("utf-8").splitlines()
     if sorted(rows) != sorted(f"{sha} {name}" for name, sha in expected.items()):
         raise SystemExit("Bundled model manifest differs from the current checkout")
@@ -33,7 +40,7 @@ with zipfile.ZipFile(sys.argv[1]) as apk:
         with apk.open("assets/" + name) as stream:
             if hashlib.file_digest(stream, "sha256").hexdigest() != sha:
                 raise SystemExit("Wrong packaged model: " + name)
-print("PASS: signed offline app and bundled model match the current checkout")
+print("PASS: signed application, local inference and both model manifests match the current checkout")
 PY
 OUT="$ROOT/build/yuliu-android/check"
 mkdir -p "$OUT"
@@ -60,10 +67,11 @@ PLAT="$SDK/platforms/android-35/android.jar"
 cd "$OUT"
 WORK=$(mktemp -d "$PWD/testrun.XXXXXXXX")
 mkdir -p "$WORK/classes" "$WORK/dex"
-javac --release 11 -encoding UTF-8 -cp "$PLAT" -d "$WORK/classes" "$SRC"/*.java "$T/PressTest.java" "$T/Smoke.java"
+javac --release 11 -encoding UTF-8 -cp "$PLAT" -d "$WORK/classes" "$SRC"/*.java "$T/PressTest.java" "$T/InputTest.java" "$T/Smoke.java" "$T/ModelProbe.java"
 java -ea -cp "$WORK/classes" io.yuliu.mobile.PressTest
+java -ea -cp "$WORK/classes:$PLAT" io.yuliu.mobile.InputTest
 cd "$WORK"
-d8 --lib "$PLAT" --min-api 29 --output dex classes/io/yuliu/mobile/Smoke*.class
+d8 --lib "$PLAT" --min-api 29 --output dex classes/io/yuliu/mobile/Smoke*.class classes/io/yuliu/mobile/ModelProbe*.class
 aapt2 link -I "$PLAT" --manifest "$T/AndroidManifest.xml" -A ../assets -o smoke.apk
 cd dex; zip -q -0 ../smoke.apk classes.dex; cd ..
 zipalign -f 4 smoke.apk packed.apk

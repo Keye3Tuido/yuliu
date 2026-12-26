@@ -2,7 +2,6 @@ package io.yuliu.mobile;
 
 import android.media.*;
 import android.os.Process;
-import android.os.SystemClock;
 import java.util.Arrays;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -11,7 +10,6 @@ import java.util.concurrent.TimeUnit;
 final class Utterance {
     interface Listener {
         void ready();
-        void partial(String text);
         void finished(String text, String error);
     }
 
@@ -66,23 +64,19 @@ final class Utterance {
         }
     }
 
-    void decode(Recognizer engine) {
+    void decode(Engines engine) {
         String text = "";
-        long lastUpdate = 0;
         try {
             while (!closed || !pending.isEmpty()) {
                 short[] block = pending.poll(40, TimeUnit.MILLISECONDS);
                 if (block == null || discard || !failure.isEmpty()) continue;
                 String next = engine.accept(block, block.length, false);
-                if (!next.isEmpty() && !text.equals(next) && SystemClock.uptimeMillis() - lastUpdate >= 90) {
-                    listener.partial(next);
-                    lastUpdate = SystemClock.uptimeMillis();
-                    text = next;
-                }
+                if (!next.isEmpty()) text = next;
             }
             if (!discard && failure.isEmpty()) {
                 String finalText = engine.accept(new short[0], 0, true);
                 if (!finalText.isEmpty()) text = finalText;
+                if (!discard && !text.isEmpty()) text = engine.finish(text);
             }
         } catch (Exception | LinkageError error) {
             failure = "本段识别失败，请重新开启听写";

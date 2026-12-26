@@ -16,3 +16,14 @@ dist/
 Thumbs.db
 coverage.xml
 htmlcov/
+
+# Android private signing material (including encoded copies).
+*.jks
+*.p12
+*.pfx
+*.keystore
+*.jks.b64
+*.p12.b64
+*.keystore.b64
+*.key
+*.pem

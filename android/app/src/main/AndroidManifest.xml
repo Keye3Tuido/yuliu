@@ -1,4 +1,5 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="io.yuliu.mobile" android:versionCode="1" android:versionName="0.1.0">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="io.yuliu.mobile" android:versionCode="3" android:versionName="0.3.0">
+    <uses-permission android:name="android.permission.INTERNET"/>
     <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35"/>
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
@@ -6,8 +7,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <uses-feature android:name="android.hardware.microphone" android:required="true"/>
-    <application android:label="语流听写" android:icon="@drawable/mark" android:allowBackup="false"
-        android:theme="@style/YuliuTheme" android:extractNativeLibs="true" android:usesCleartextTraffic="false">
+    <application android:label="语流听写" android:icon="@drawable/voice_icon" android:allowBackup="false"
+        android:theme="@style/YuliuTheme" android:extractNativeLibs="true" android:networkSecurityConfig="@xml/local_network">
         <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTop">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
@@ -16,5 +17,15 @@
         </activity>
         <service android:name=".DictationService" android:exported="false"
             android:foregroundServiceType="microphone" android:stopWithTask="false"/>
+        <service android:name=".DirectInput" android:exported="true" android:enabled="@bool/has_direct_input"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE" android:label="语流 · 直接输入">
+            <intent-filter><action android:name="android.accessibilityservice.AccessibilityService"/></intent-filter>
+            <meta-data android:name="android.accessibilityservice" android:resource="@xml/direct_input"/>
+        </service>
+        <service android:name=".VoiceKeyboard" android:exported="true" android:label="语流 · 语音输入法"
+            android:permission="android.permission.BIND_INPUT_METHOD">
+            <intent-filter><action android:name="android.view.InputMethod"/></intent-filter>
+            <meta-data android:name="android.view.im" android:resource="@xml/keyboard"/>
+        </service>
     </application>
 </manifest>

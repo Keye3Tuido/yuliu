@@ -1,0 +1,3 @@
+<resources>
+    <bool name="has_direct_input">true</bool>
+</resources>

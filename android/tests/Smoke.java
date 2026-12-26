@@ -21,7 +21,8 @@ public final class Smoke extends Instrumentation {
     private final StringBuilder report = new StringBuilder();
     private CountDownLatch allowCapture;
 
-    public void onCreate(Bundle extras) { super.onCreate(extras); start(); }
+    private String probe="";
+    public void onCreate(Bundle extras) { super.onCreate(extras); probe=extras==null?"":extras.getString("models",""); start(); }
     private static Object field(Object obj, String key) {
         try { Field f=obj.getClass().getDeclaredField(key);f.setAccessible(true);return f.get(obj); }
         catch (ReflectiveOperationException e) { throw new AssertionError(e); }
@@ -39,7 +40,7 @@ public final class Smoke extends Instrumentation {
     }
     private void touch(int action,long ms) {
         runOnMainSync(()->{
-            TextView v=(TextView)field(field(service,"pad"),"key");
+            ImageView v=(ImageView)field(field(service,"pad"),"key");
             require(v.isShown() && v.isAttachedToWindow(),"no overlay");
             long now=SystemClock.uptimeMillis();
             MotionEvent event=MotionEvent.obtain(now,ms,action,20f,20f,0);
@@ -67,7 +68,15 @@ public final class Smoke extends Instrumentation {
             started.countDown();try {gate.await(25,TimeUnit.SECONDS);} catch(InterruptedException e){Thread.currentThread().interrupt();}
         });
         require(started.await(2,TimeUnit.SECONDS),"cannot guard microphone");
-        String before=DictationService.last;
+        // Only the test APK owns this editor. Never submit test speech to another application.
+        EditText[] destination = new EditText[1];
+        runOnMainSync(() -> {
+            EditText view = new EditText(target);
+            view.setText("甲乙"); view.setSelection(1); destination[0] = view;
+            android.view.inputmethod.InputConnection c = view.onCreateInputConnection(new android.view.inputmethod.EditorInfo());
+            require(c != null, "no test connection");
+            EditorSession.start(text -> c.commitText(text, 1), Editors::lost);
+        });
         long t=SystemClock.uptimeMillis();
         touch(MotionEvent.ACTION_DOWN,t);
         if(!hold)touch(MotionEvent.ACTION_UP,t+40);
@@ -85,29 +94,30 @@ public final class Smoke extends Instrumentation {
                 if(abort && count>=32000)break;
             }
         }
-        if(!abort)until("partial",8000,()->!DictationService.preview.isEmpty());
+        runOnMainSync(()->require(destination[0].getText().toString().equals("甲乙"),"partial result written"));
         if(abort) touch(MotionEvent.ACTION_CANCEL,t+1000);
         else if(hold)touch(MotionEvent.ACTION_UP,t+4100);
         else {touch(MotionEvent.ACTION_DOWN,t+5100);touch(MotionEvent.ACTION_UP,t+5140);}
         require((boolean)field(u,"stop"),"unexpected live microphone");
         gate.countDown();
         until("finish",12000,()->field(service,"current")==null);
-        require(DictationService.preview.isEmpty(),"preview persisted");
-        if(abort){require(before.equals(DictationService.last),"cancel overwrote previous");report.append(" CANCEL_OK");return;}
-        String text=DictationService.last;
+        String text=destination[0].getText().toString();
+        runOnMainSync(()->EditorSession.start(null, Editors::lost));
+        if(abort){require(text.equals("甲乙"),"cancel wrote text");report.append(" CANCEL_OK");return;}
+        require(text.startsWith("甲") && text.endsWith("乙") && text.indexOf("你好")==text.lastIndexOf("你好"),
+                "expected one insertion at caret");
         require(text.contains("你好")&&text.contains("语音")&&text.contains("文字"),"bad synthetic text: "+text);
-        TextView caption=(TextView)field(field(service,"pad"),"caption");
-        until("not revealed",2000,()->caption.isShown()&&caption.getText().toString().equals(text));
-        report.append(hold?" HOLD=":" TAP=").append(text);
+        report.append(hold?" HOLD_OK":" TAP_OK");
     }
     @Override public void onStart(){
         Bundle out=new Bundle();int code=Activity.RESULT_CANCELED;
         try{
+            if (!probe.isEmpty()) { ModelProbe.run(this,probe,report); code=Activity.RESULT_OK; return; }
             target=getTargetContext();
             page=startActivitySync(new Intent(target,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             until("activity not focused",6500,()->page.hasWindowFocus());
             long t=SystemClock.elapsedRealtime();
-            runOnMainSync(()->((TextView)field(page,"start")).performClick());
+            runOnMainSync(()->target.startForegroundService(new Intent(target, DictationService.class)));
             until("engine load",45000,()->DictationService.active!=null && (boolean)field(DictationService.active,"loaded"));
             service=DictationService.active;
             report.append(" LOAD_MS=").append(SystemClock.elapsedRealtime()-t);
@@ -115,8 +125,8 @@ public final class Smoke extends Instrumentation {
             until("background",4000,()->!page.hasWindowFocus());
             verifyMicTimingOnly();
             synthetic(false,false);synthetic(true,false);synthetic(true,true);
-            runOnMainSync(()->{DictationService.forget();target.stopService(new Intent(target,DictationService.class));});
-            until("shutdown",6000,()->DictationService.active==null && DictationService.last.isEmpty());
+            runOnMainSync(()->{target.stopService(new Intent(target,DictationService.class));});
+            until("shutdown",6000,()->DictationService.active==null);
             report.append(" STOPPED PASS");code=Activity.RESULT_OK;
         } catch(Throwable ex){report.append(" FAIL ").append(android.util.Log.getStackTraceString(ex));}
         finally{

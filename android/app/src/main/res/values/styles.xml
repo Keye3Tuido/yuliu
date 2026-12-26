@@ -1,11 +1,13 @@
 <resources>
-    <style name="YuliuTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+    <style name="YuliuTheme" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:fontFamily">sans</item>
-        <item name="android:windowLightStatusBar">true</item>
-        <item name="android:statusBarColor">#F4F7F5</item>
-        <item name="android:navigationBarColor">#F4F7F5</item>
-        <item name="android:windowLightNavigationBar">true</item>
-        <item name="android:colorAccent">#00695A</item>
-        <item name="android:windowBackground">#F4F7F5</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:statusBarColor">#090E1A</item>
+        <item name="android:navigationBarColor">#090E1A</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:colorAccent">#63E4FF</item>
+        <item name="android:windowBackground">#090E1A</item>
     </style>
+    <bool name="has_direct_input">false</bool>
+    <string name="direct_input_purpose">只在你操作语流听写时，向当前输入框提交本段文字。保留现用键盘，不读取屏幕、输入框正文或剪贴板。可随时在系统无障碍设置中关闭。</string>
 </resources>

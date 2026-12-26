@@ -1,128 +1,83 @@
 package io.yuliu.mobile;
 
-import android.content.*;
-import android.graphics.*;
-import android.util.DisplayMetrics;
+import android.graphics.PixelFormat;
 import android.view.*;
-import android.widget.*;
+import android.widget.ImageView;
 import static android.view.WindowManager.LayoutParams;
 
-/** A non-focusable panel attached to the app overlay; the active editor keeps focus. */
+/** The entire non-focusable window is one draggable desktop logo. */
 final class FloatingPad {
-    private final Context context;
-    private final WindowManager wm;
-    private final LayoutParams lp;
-    private final FrameLayout root;
-    private final LinearLayout panel;
-    private final TextView key, title, caption, grip, copy, cancel;
-    private final ScrollView viewport;
     private final DictationService owner;
-    private boolean expanded;
-    private int originX, originY;
+    private final WindowManager windows;
+    private final LayoutParams params;
+    private final ImageView key;
+    private final int slop;
     private float grabX, grabY;
-    private boolean moved;
+    private int originX, originY;
+    private boolean dragging, began;
 
     FloatingPad(DictationService service) {
-        context = owner = service;
-        wm = service.getSystemService(WindowManager.class);
-        lp = new LayoutParams(-2, -2, LayoutParams.TYPE_APPLICATION_OVERLAY,
+        owner = service;
+        windows = service.getSystemService(WindowManager.class);
+        slop = ViewConfiguration.get(service).getScaledTouchSlop();
+        key = Ui.logo(service);
+        int size = Ui.dp(service, 64);
+        params = new LayoutParams(size, size, LayoutParams.TYPE_APPLICATION_OVERLAY,
                 LayoutParams.FLAG_NOT_FOCUSABLE | LayoutParams.FLAG_NOT_TOUCH_MODAL | LayoutParams.FLAG_SECURE,
                 PixelFormat.TRANSLUCENT);
-        lp.gravity = Gravity.TOP | Gravity.START;
-        lp.setTitle("语流听写");
-        root = new FrameLayout(context);
-        panel = new LinearLayout(context); panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setPadding(dp(14), dp(10), dp(14), dp(10));
-        panel.setBackground(Ui.fill(context, 0xfffcfffe, 22)); panel.setElevation(dp(4));
-        LinearLayout bar = new LinearLayout(context);
-        grip = Ui.label(context, "⠿  听写结果", 14, Ui.MUTED, true);
-        grip.setContentDescription("拖动面板"); grip.setOnTouchListener(this::drag);
-        bar.addView(grip, new LinearLayout.LayoutParams(0, dp(42), 1));
-        TextView fold = Ui.button(context,"收起",Ui.MINT,Ui.GREEN,v -> setExpanded(false));
-        bar.addView(fold); panel.addView(bar);
-        viewport = new ScrollView(context);
-        caption = Ui.label(context,"",17,Ui.INK,false); caption.setPadding(0,dp(10),0,dp(12));
-        viewport.addView(caption); panel.addView(viewport, new LinearLayout.LayoutParams(-1, dp(106)));
-        LinearLayout actions = new LinearLayout(context);
-        copy = Ui.button(context,"复制文字",Ui.GREEN,Color.WHITE,v -> { owner.copy(); setExpanded(false); });
-        cancel = Ui.button(context,"取消本段",Ui.MINT,Ui.RED,v -> owner.cancel());
-        actions.addView(copy, new LinearLayout.LayoutParams(-1, -2));
-        actions.addView(cancel, new LinearLayout.LayoutParams(-1, -2));
-        panel.addView(actions);
-        LinearLayout rail = new LinearLayout(context); rail.setGravity(Gravity.CENTER_VERTICAL);
-        title = Ui.label(context,"",13,Ui.MUTED,true); title.setPadding(dp(4),0,dp(4),0);
-        title.setContentDescription("拖动悬浮球，点按查看结果");
-        title.setGravity(Gravity.CENTER); title.setOnTouchListener(this::drag);
-        title.setOnClickListener(v -> setExpanded(!expanded));
-        key = Ui.button(context,"听写",Ui.GREEN,Color.WHITE,v -> owner.click());
-        key.setPadding(0,0,0,0); key.setTextSize(15);
-        key.setContentDescription("点按切换听写，按住说话，松开结束");
-        key.setOnTouchListener((v,e) -> {
-            switch(e.getActionMasked()) {
-                case MotionEvent.ACTION_DOWN: owner.down(e.getEventTime()); break;
-                case MotionEvent.ACTION_UP: owner.up(e.getEventTime()); break;
-                case MotionEvent.ACTION_CANCEL: case MotionEvent.ACTION_POINTER_DOWN: owner.cancel(); break;
-            }
-            return true;
-        });
-        rail.setBackground(Ui.fill(context, 0xfffcfffe, 32));
-        rail.setPadding(dp(4),dp(4),dp(4),dp(4));
-        rail.addView(title, dp(58), dp(52)); rail.addView(key, dp(58), dp(54));
-        FrameLayout.LayoutParams r = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM|Gravity.RIGHT);
-        root.addView(rail,r);
-        lp.x = Math.max(0, metrics().widthPixels-dp(139)); lp.y=metrics().heightPixels/3;
-        wm.addView(root,lp);
+        params.gravity = Gravity.TOP | Gravity.LEFT;
+        params.x = service.getResources().getDisplayMetrics().widthPixels - size - Ui.dp(service, 16);
+        params.y = service.getResources().getDisplayMetrics().heightPixels / 3;
+        key.setOnClickListener(v -> owner.click());
+        key.setOnTouchListener(this::touch);
+        windows.addView(key, params);
     }
 
-    private int dp(int n) {return Ui.dp(context,n);}
-    private DisplayMetrics metrics() {return context.getResources().getDisplayMetrics();}
-
-    private void setExpanded(boolean open) {
-        if (open==expanded || !root.isAttachedToWindow()) return;
-        int previousWidth = root.getWidth(), previousHeight = root.getHeight();
-        if (open) {
-            FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(Math.min(dp(318),metrics().widthPixels-dp(16)), -2);
-            p.bottomMargin = dp(68); root.addView(panel, p);
-        } else root.removeView(panel);
-        expanded = open;
-        root.measure(View.MeasureSpec.makeMeasureSpec(metrics().widthPixels,View.MeasureSpec.AT_MOST),
-                View.MeasureSpec.makeMeasureSpec(metrics().heightPixels,View.MeasureSpec.AT_MOST));
-        move(lp.x+previousWidth-root.getMeasuredWidth(),lp.y+previousHeight-root.getMeasuredHeight());
-    }
-
-    private boolean drag(View v, MotionEvent e) {
-        switch(e.getActionMasked()) {
+    private boolean touch(View view, MotionEvent e) {
+        switch (e.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
-                grabX=e.getRawX(); grabY=e.getRawY(); originX=lp.x; originY=lp.y; moved=false; break;
+                grabX = e.getRawX(); grabY = e.getRawY();
+                originX = params.x; originY = params.y; dragging = false;
+                began = !owner.listening();
+                if (began) owner.down(e.getEventTime());
+                break;
             case MotionEvent.ACTION_MOVE:
-                int dx=Math.round(e.getRawX()-grabX), dy=Math.round(e.getRawY()-grabY);
-                if (Math.hypot(dx,dy)>ViewConfiguration.get(context).getScaledTouchSlop()) moved=true;
-                if (moved) move(originX+dx, originY+dy); break;
-            case MotionEvent.ACTION_UP: if (!moved) v.performClick(); break;
+                int dx = Math.round(e.getRawX() - grabX), dy = Math.round(e.getRawY() - grabY);
+                if (!dragging && Math.hypot(dx, dy) > slop) {
+                    dragging = true;
+                    if (began) owner.cancel();
+                }
+                if (dragging) move(originX + dx, originY + dy);
+                break;
+            case MotionEvent.ACTION_UP:
+                if (!dragging) {
+                    if (began) owner.up(e.getEventTime());
+                    else if (owner.listening()) owner.down(e.getEventTime());
+                }
+                break;
+            case MotionEvent.ACTION_POINTER_DOWN:
+            case MotionEvent.ACTION_CANCEL:
+                dragging = true; owner.cancel(); break;
         }
         return true;
     }
 
-    void move(int x, int y) {
-        if (!root.isAttachedToWindow()) return;
-        lp.x=Math.max(0,Math.min(x,metrics().widthPixels-root.getMeasuredWidth()));
-        lp.y=Math.max(0,Math.min(y,metrics().heightPixels-root.getMeasuredHeight()-dp(36)));
-        wm.updateViewLayout(root,lp);
+    private void move(int x, int y) {
+        if (!key.isAttachedToWindow()) return;
+        android.util.DisplayMetrics m = owner.getResources().getDisplayMetrics();
+        params.x = Math.max(0, Math.min(x, m.widthPixels - params.width));
+        params.y = Math.max(0, Math.min(y, m.heightPixels - params.height - Ui.dp(owner, 36)));
+        windows.updateViewLayout(key, params);
     }
 
-    void fit() { move(lp.x,lp.y); }
+    void fit() { move(params.x, params.y); }
 
-    void show(String label, int color, String hint, String text, boolean active, boolean hasResult, boolean reveal) {
-        key.setText(label); key.setBackground(Ui.fill(context,color,30));
-        title.setText(active?"听写中":hasResult?"看结果":"拖动");
-        grip.setText("⠿  " + hint);
-        caption.setText(text.isEmpty()?hint:text);
-        viewport.post(()->viewport.fullScroll(View.FOCUS_DOWN));
-        cancel.setVisibility(active ? View.VISIBLE : View.GONE);
-        copy.setVisibility(active ? View.GONE : View.VISIBLE);
-        copy.setEnabled(hasResult); copy.setAlpha(hasResult?1f:0.5f);
-        if (reveal) setExpanded(true);
+    void show(boolean waiting, boolean recording, boolean ready, boolean failed) {
+        key.setContentDescription(waiting ? "正在准备" : recording ? "停止听写" : "开始听写");
+        key.setAlpha(waiting ? 0.46f : 1f);
+        key.setBackground(Ui.fill(owner, 0x00000000, 32, failed ? 0xffff677d :
+                !recording ? 0 : ready ? Ui.ACCENT : 0xff9784ff));
     }
 
-    void close() { if (root.isAttachedToWindow()) wm.removeViewImmediate(root); }
+    void close() { if (key.isAttachedToWindow()) windows.removeViewImmediate(key); }
 }
