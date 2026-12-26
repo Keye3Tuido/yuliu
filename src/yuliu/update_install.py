@@ -181,7 +181,14 @@ $backup = Join-Path $stage 'previous.exe'
 $ready = Join-Path $stage 'started'
 $proc = Get-Process -Id $env:YULIU_PARENT -ErrorAction SilentlyContinue
 if ($proc -and !$proc.WaitForExit(30000)) { throw 'Previous process did not exit' }
-if ((Get-FileHash -LiteralPath $new -Algorithm SHA256).Hash -ne $env:YULIU_SHA) { throw 'Staged SHA256 mismatch' }
+# Windows PowerShell can run without the Get-FileHash cmdlet. Keep the final check fail-closed.
+$sha256 = [System.Security.Cryptography.SHA256]::Create()
+try {
+    $inputFile = [IO.File]::OpenRead($new)
+    try { $digest = [BitConverter]::ToString($sha256.ComputeHash($inputFile)).Replace('-', '') }
+    finally { $inputFile.Dispose() }
+} finally { $sha256.Dispose() }
+if ($digest -ne $env:YULIU_SHA) { throw 'Staged SHA256 mismatch' }
 # The PyInstaller onefile bootloader can outlive the GUI and briefly lock the image.
 for ($i=0; $i -lt 100; $i++) {
     try {

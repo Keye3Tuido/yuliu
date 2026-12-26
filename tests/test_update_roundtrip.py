@@ -83,6 +83,10 @@ def stage_and_restart(root):
     assert install.installation() == target
     print("AUTO_CHECK_DOWNLOAD_VERIFY_OK", flush=True)
     if sys.platform == "win32":
+        if (root / "tamper").is_file():
+            # Corrupt only the disposable staged copy, after both download checks.
+            with (manager.ready.stage / name).open("ab") as staged:
+                staged.write(b"!")
         # The outgoing process exits before the helper. Keep both streams out of its
         # capture pipes so pytest can report PowerShell and child startup failures.
         spawn = subprocess.Popen
@@ -144,6 +148,32 @@ def test_native_update_roundtrip(tmp_path, windows_exe, starts):
     if sys.platform == "darwin":
         info = plistlib.loads((target / "Contents/Info.plist").read_bytes())
         assert info["CFBundleShortVersionString"] == (__version__ if starts else "0.0.1")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="requires Windows PowerShell")
+def test_windows_rechecks_before_swap(tmp_path, windows_exe):
+    root = tmp_path / "校验 test space"
+    root.mkdir()
+    target = root / "portable copy.exe"
+    shutil.copyfile(windows_exe, target)
+    shutil.copyfile(windows_exe, root / api.WINDOWS)
+    original = target.stat().st_ino
+    (root / "tamper").touch()
+    result = subprocess.run([sys.executable, str(Path(__file__).resolve()), str(root)],
+                            timeout=120, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert "AUTO_CHECK_DOWNLOAD_VERIFY_OK" in result.stdout
+    deadline = time.monotonic() + 30
+    log = root / "helper.log"
+    while time.monotonic() < deadline:
+        if log.exists() and b"Staged SHA256 mismatch" in log.read_bytes():
+            break
+        time.sleep(0.15)
+    assert b"Staged SHA256 mismatch" in log.read_bytes(), log.read_bytes()[-1500:]
+    assert target.stat().st_ino == original
+    assert not list(root.glob("*-entry"))
+    assert not list(root.rglob("previous.exe"))
+    print("win32 changed package refused before swap OK")
 
 
 if __name__ == "__main__":
