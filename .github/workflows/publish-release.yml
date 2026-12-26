@@ -1,0 +1,215 @@
+name: Publish three-platform release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (for example v0.4.0)'
+        required: true
+        type: string
+      source_commit:
+        description: 'Full source commit SHA built by both release workflows'
+        required: true
+        type: string
+      desktop_run_id:
+        description: 'Successful Build release artifacts workflow run id'
+        required: true
+        type: string
+      android_run_id:
+        description: 'Successful Android signed APK workflow run id'
+        required: true
+        type: string
+      android_version_code:
+        description: 'Android versionCode included in the signed APK'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download Windows artifact from desktop run
+        uses: actions/download-artifact@v4
+        with:
+          name: Yuliu-Windows-x64
+          run-id: ${{ inputs.desktop_run_id }}
+          repository: ${{ github.repository }}
+          github-token: ${{ github.token }}
+          path: staging/windows
+
+      - name: Download macOS artifact from desktop run
+        uses: actions/download-artifact@v4
+        with:
+          name: Yuliu-macOS-arm64
+          run-id: ${{ inputs.desktop_run_id }}
+          repository: ${{ github.repository }}
+          github-token: ${{ github.token }}
+          path: staging/macos
+
+      - name: Download signed APK from Android run
+        uses: actions/download-artifact@v4
+        with:
+          name: android-signed
+          run-id: ${{ inputs.android_run_id }}
+          repository: ${{ github.repository }}
+          github-token: ${{ github.token }}
+          path: staging/android
+
+      - name: Validate provenance and guard existing releases
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag }}
+          SOURCE_COMMIT: ${{ inputs.source_commit }}
+          DESKTOP_RUN_ID: ${{ inputs.desktop_run_id }}
+          ANDROID_RUN_ID: ${{ inputs.android_run_id }}
+          ANDROID_VERSION_CODE: ${{ inputs.android_version_code }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$ANDROID_VERSION_CODE" =~ ^[1-9][0-9]*$ ]]
+          check_run() {
+            local id="$1" expected_name="$2"
+            test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id" --jq .status)" = completed
+            test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id" --jq .conclusion)" = success
+            test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id" --jq .head_sha)" = "$SOURCE_COMMIT"
+            test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id" --jq .name)" = "$expected_name"
+          }
+          check_run "$DESKTOP_RUN_ID" 'Build release artifacts'
+          check_run "$ANDROID_RUN_ID" 'Android signed APK'
+          gh api "repos/$GITHUB_REPOSITORY/git/commits/$SOURCE_COMMIT" >/dev/null
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release already exists: $TAG" >&2
+            exit 1
+          fi
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" >/dev/null 2>&1; then
+            echo "Tag already exists: $TAG" >&2
+            exit 1
+          fi
+          echo "Validated $TAG from source $SOURCE_COMMIT and both successful runs."
+
+      - name: Verify artifacts and assemble release assets
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag }}
+          SOURCE_COMMIT: ${{ inputs.source_commit }}
+          ANDROID_VERSION_CODE: ${{ inputs.android_version_code }}
+        run: |
+          set -euo pipefail
+          VERSION="${TAG#v}"
+          WIN='staging/windows/Yuliu-Windows-x64.exe'
+          MAC='staging/macos/Yuliu-macOS-arm64.zip'
+          APK='staging/android/Yuliu-Android-arm64.apk'
+          test -s "$WIN" && test -s "$MAC" && test -s "$APK"
+          mkdir -p release verify
+          python3 - "$WIN" <<'PY'
+          import struct, sys
+          with open(sys.argv[1], 'rb') as f:
+              assert f.read(2) == b'MZ'
+              f.seek(0x3c)
+              pe_offset = struct.unpack('<I', f.read(4))[0]
+              f.seek(pe_offset)
+              assert f.read(4) == b'PE\0\0'
+              machine = struct.unpack('<H', f.read(2))[0]
+          assert machine == 0x8664, hex(machine)
+          print('Windows artifact is a PE32+ x86-64 executable')
+          PY
+          rm -rf verify/macos
+          unzip -q "$MAC" -d verify/macos
+          APP="$(find verify/macos -maxdepth 1 -type d -name Yuliu.app -print -quit)"
+          test -n "$APP"
+          python3 - "$APP/Contents/Info.plist" "$APP/Contents/MacOS/Yuliu" "$VERSION" <<'PY'
+          import plistlib, struct, sys
+          with open(sys.argv[1], 'rb') as f:
+              info = plistlib.load(f)
+          assert info['CFBundleIdentifier'] == 'io.yuliu.app', info.get('CFBundleIdentifier')
+          assert info['CFBundleShortVersionString'] == sys.argv[3], info.get('CFBundleShortVersionString')
+          assert info['CFBundleVersion'] == sys.argv[3], info.get('CFBundleVersion')
+          with open(sys.argv[2], 'rb') as f:
+              magic, cputype = struct.unpack('<II', f.read(8))
+          assert magic == 0xfeedfacf, hex(magic)
+          assert cputype == 0x0100000c, hex(cputype)
+          print('macOS bundle version, identifier, and Mach-O arm64 executable verified')
+          PY
+          BT="${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools/35.0.0"
+          test -x "$BT/apksigner"
+          "$BT/zipalign" -c -P 16 4 "$APK"
+          CERTS="$("$BT/apksigner" verify --print-certs "$APK")"
+          printf '%s\n' "$CERTS" | grep -Fq 'certificate SHA-256 digest: 121d3fc4309bd1e48a463af5aa7ca49ded530e0e2e797f2f3c18d2a8365b3385'
+          BADGING="$("$BT/aapt" dump badging "$APK")"
+          printf '%s\n' "$BADGING" | grep -Fq "package: name='io.yuliu.mobile' versionCode='${ANDROID_VERSION_CODE}' versionName='${VERSION}'"
+          printf '%s\n' "$BADGING" | grep -Fq "native-code: 'arm64-v8a'"
+          python3 - "$APK" <<'PY'
+          import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              names = set(z.namelist())
+          required = {
+              'assets/encoder.int8.onnx', 'assets/decoder.onnx', 'assets/joiner.int8.onnx',
+              'assets/tokens.txt', 'assets/Qwen_Qwen3.5-0.8B-Q4_K_M.gguf',
+              'assets/sensevoice/model.int8.onnx', 'assets/sensevoice/tokens.txt',
+              'assets/models.json', 'assets/model.sha256', 'assets/sensevoice/model.sha256',
+              'assets/models-NOTICE.txt', 'assets/models-Apache-2.0.txt',
+              'assets/SenseVoice-MODEL_LICENSE.md',
+          }
+          assert not (required - names), sorted(required - names)
+          print('Android signature, alignment, package/version, arm64-v8a ABI, seven weights and notices verified')
+          PY
+          mkdir -p bundle/licenses
+          cp "$APK" bundle/Yuliu-Android-arm64.apk
+          (cd bundle && sha256sum Yuliu-Android-arm64.apk > SHA256SUMS.txt)
+          cp android/THIRD-PARTY.md bundle/THIRD-PARTY.md
+          cp android/licenses/upstream/*.txt bundle/licenses/
+          cp android/licenses/models-Apache-2.0.txt android/licenses/models-NOTICE.txt android/licenses/SenseVoice-MODEL_LICENSE.md bundle/licenses/
+          BUNDLE="$PWD/release/Yuliu-Android-v${VERSION}-arm64.zip"
+          (cd bundle && zip -X -q -r "$BUNDLE" .)
+          unzip -tq "$BUNDLE"
+          test "$(unzip -p "$BUNDLE" Yuliu-Android-arm64.apk | sha256sum | awk '{print $1}')" = "$(sha256sum "$APK" | awk '{print $1}')"
+          test "$(unzip -p "$BUNDLE" SHA256SUMS.txt | awk '{print $1}')" = "$(sha256sum "$APK" | awk '{print $1}')"
+          cp "$WIN" release/Yuliu-Windows-x64.exe
+          cp "$MAC" release/Yuliu-macOS-arm64.zip
+          python3 scripts/prepare_release.py "$TAG" "$PWD/release" --macos "$VERSION" "$SOURCE_COMMIT" --windows "$VERSION" "$SOURCE_COMMIT" --android "$VERSION" "$ANDROID_VERSION_CODE" "$SOURCE_COMMIT"
+          sha256sum release/* | tee -a "$GITHUB_STEP_SUMMARY"
+          cat release/SHA256SUMS.txt release/platform-versions.json | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Create draft release and upload five assets
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag }}
+          SOURCE_COMMIT: ${{ inputs.source_commit }}
+          ANDROID_VERSION_CODE: ${{ inputs.android_version_code }}
+        run: |
+          set -euo pipefail
+          VERSION="${TAG#v}"
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$SOURCE_COMMIT" --draft --title "语流 $TAG" --notes-file "docs/releases/$TAG.md"
+          gh release upload "$TAG" "release/Yuliu-Windows-x64.exe" "release/Yuliu-macOS-arm64.zip" "release/Yuliu-Android-v${VERSION}-arm64.zip" "release/platform-versions.json" "release/SHA256SUMS.txt" --repo "$GITHUB_REPOSITORY"
+          python3 - "$TAG" "$VERSION" <<'PY'
+          import hashlib, json, os, pathlib, subprocess, sys
+          tag, version = sys.argv[1], sys.argv[2]
+          expected = {
+              'Yuliu-Windows-x64.exe', 'Yuliu-macOS-arm64.zip',
+              f'Yuliu-Android-v{version}-arm64.zip', 'platform-versions.json', 'SHA256SUMS.txt',
+          }
+          release = json.loads(subprocess.check_output(['gh', 'api', f'repos/{os.environ["GITHUB_REPOSITORY"]}/releases/tags/{tag}'], text=True))
+          assert release['draft'] is True and release['tag_name'] == tag
+          assets = {a['name']: a for a in release['assets']}
+          assert set(assets) == expected, sorted(assets)
+          for name, asset in sorted(assets.items()):
+              path = pathlib.Path('release') / name
+              digest = hashlib.sha256()
+              with path.open('rb') as f:
+                  for block in iter(lambda: f.read(1024 * 1024), b''):
+                      digest.update(block)
+              assert asset['state'] == 'uploaded' and asset['size'] == path.stat().st_size, name
+              assert asset['digest'] == 'sha256:' + digest.hexdigest(), name
+          print('Draft release verified:', release['html_url'])
+          print('Assets:', ', '.join(sorted(assets)))
+          PY
