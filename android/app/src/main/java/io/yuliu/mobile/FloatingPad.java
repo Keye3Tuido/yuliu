@@ -196,6 +196,13 @@ final class FloatingPad {
         key.show(waiting, recording, ready, failed);
     }
 
+    void setPaused(boolean paused) {
+        if (closed) return;
+        cancelTouch(false);
+        key.setVisibility(paused ? View.GONE : View.VISIBLE);
+        if (!paused) requestFit();
+    }
+
     void level(float normalized) { if (!closed) key.level(normalized); }
 
     void close() {

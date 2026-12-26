@@ -72,6 +72,8 @@ class DictationController(QObject):
         self._generation = 0
         self._transcript: TranscriptState | None = None
         self._inserted = ""
+        self._preview = ""
+        self._expected = 0
         self._frozen = True
         self._activation = ""
         self._target: CaretInfo | None = None
@@ -230,6 +232,8 @@ class DictationController(QObject):
         self._frozen = False
         self._activation = activation
         self._target = info
+        self._preview = ""
+        self._expected = info.selection[0] if info.selection else 0
         self._capture = capture
         self._cancel_event = threading.Event()
         self._sentinel = object()
@@ -241,6 +245,10 @@ class DictationController(QObject):
         self._pending_request = None
         self._pending_started_at = 0.0
         self._writes_blocked = False
+        if info.selection is None:
+            self._writes_blocked = not info.collapsed
+        elif info.selection[0] < 0 or info.selection[0] != info.selection[1]:
+            self._writes_blocked = True
         self._llm_failures_this_session = 0
         self._last_level = 0.0
         self._metrics = {
@@ -287,7 +295,11 @@ class DictationController(QObject):
         self.anchor_changed.emit(info.x, info.y, info.height)
         self.preview_changed.emit("")
         self._set_state(LISTENING)
-        if activation == "hold":
+        if self._writes_blocked:
+            self.notice.emit("选区不明确，本次仅预览。可从主窗口复制结果。", "warn")
+        elif info.selection is None:
+            self.notice.emit("当前输入框不提供光标偏移，结束后仅尝试写入一次。", "info")
+        elif activation == "hold":
             self.notice.emit("正在聆听。松开说话键结束。", "info")
         else:
             self.notice.emit("正在聆听。再次按快捷键结束。", "info")
@@ -413,7 +425,8 @@ class DictationController(QObject):
         try:
             info = self.input.get_caret()
         except Exception:
-            return True  # transient probe failure; the cheap focus check still runs
+            self._position_lost()
+            return self.state == FINALIZING
         if not info.editable:
             if self.state == FINALIZING:
                 self._block_final_writes(
@@ -432,7 +445,9 @@ class DictationController(QObject):
                 return True
             self._abort("输入焦点已改变，已停止听写", "warn")
             return False
-        self._target = info
+        if not self._matches_position(info):
+            self._position_lost()
+            return self.state == FINALIZING
         self.anchor_changed.emit(info.x, info.y, info.height)
         return True
 
@@ -537,76 +552,93 @@ class DictationController(QObject):
             outcome.accepted, outcome.reason, outcome.latency_ms, outcome.model_used,
         )
 
-    def _apply_desired(self) -> None:
+    def _position_lost(self) -> None:
+        message = "光标或选区已变化，已停止写入。可在主窗口复制本段。"
+        if self.state == FINALIZING:
+            self._block_final_writes(message, "warn")
+        else:
+            self._abort(message, "warn")
+
+    def _matches_position(self, info: CaretInfo) -> bool:
+        target = self._target
+        if target is None or not target.token or info.token != target.token or not info.editable or info.secure:
+            return False
+        if target.selection is None:
+            # Without an offset, only a single final insertion at an unchanged,
+            # provably collapsed caret is possible. Never use pixels for deletion.
+            return (target.collapsed and info.collapsed and info.selection is None
+                    and target.anchor == info.anchor)
+        return info.selection == (self._expected, self._expected)
+
+    def _confirm_position(self) -> bool:
+        try:
+            info = self.input.get_caret()
+        except Exception:
+            return False
+        if not self._matches_position(info):
+            return False
+        self.anchor_changed.emit(info.x, info.y, info.height)
+        return True
+
+    def _apply_desired(self, *, terminal: bool = False) -> None:
         state = self._transcript
         if state is None or self._frozen:
             return
         desired = state.display
-        if self._writes_blocked:
-            # Keep the final local correction visible in the preview, but do
-            # not send backspaces into a field that may contain newer input.
-            if desired != self._inserted:
-                self._inserted = desired
-                self.preview_changed.emit(desired)
+        if self._preview != desired:
+            self._preview = desired
+            self.preview_changed.emit(desired)
+        if self._writes_blocked or desired == self._inserted or self._target is None:
             return
-        if desired == self._inserted:
+        if self._target.selection is None and not terminal:
             return
         plan = compute_edit(self._inserted, desired)
         if plan.backspaces > MAX_BACKSPACES_PER_UPDATE:
             if self.state == FINALIZING:
-                self._block_final_writes(
-                    "识别文本改动过大，已停止写入输入框；正在继续完成本地修正。",
-                    "warn",
-                )
-                return
-            self._abort("识别文本发生大幅改写，已停止以保护输入内容", "warn")
+                self._block_final_writes("识别文本改动过大，请从主窗口复制结果。", "warn")
+            else:
+                self._abort("识别文本发生大幅改写，已停止以保护输入内容", "warn")
             return
-        if self._target is None or not self.input.still_same(self._target):
-            if self.state == FINALIZING:
-                self._block_final_writes(
-                    "输入焦点已改变，已停止写入输入框；正在继续完成本地修正。",
-                    "info",
-                )
-                return
-            self._abort("输入焦点已改变，已停止听写", "warn")
+        if not self._confirm_position():
+            self._position_lost()
             return
         self._hotkeys.begin_injection()
-        ok = True
         try:
-            if plan.backspaces:
-                self.input.delete_backward(plan.backspaces)
+            # One physical backspace can consume an entire grapheme. Check each
+            # result before sending another key, including the replacement text.
+            for char in reversed(self._inserted[-plan.backspaces:] if plan.backspaces else ""):
+                if self._target.selection is None:
+                    self._position_lost()
+                    return
+                self._expected -= 2 if ord(char) > 0xffff else 1
+                if self._expected < self._target.selection[0]:
+                    self._position_lost()
+                    return
+                self.input.delete_backward(1)
+                if not self._confirm_position():
+                    self._position_lost()
+                    return
             if plan.text:
                 self.input.type_text(plan.text)
+                if self._target.selection is not None:
+                    self._expected += len(plan.text.encode("utf-16-le")) // 2
+                    if not self._confirm_position():
+                        self._position_lost()
+                        return
         except Exception as exc:
-            ok = False
             logger.warning("input_injection_failed type=%s", type(exc).__name__)
-            self._hotkeys.end_injection()
             if self.state == FINALIZING:
-                self._block_final_writes(
-                    "写入输入框失败，已停止写入；正在继续完成本地修正。",
-                    "warn",
-                )
-                return
-            self._abort("写入输入框失败，已停止听写：" + str(exc)[:120], "error")
+                self._block_final_writes("写入失败，请从主窗口复制结果。", "warn")
+            else:
+                self._abort("写入输入框失败，已停止听写", "error")
             return
-        self._hotkeys.end_injection()
-        if not ok:
-            return
+        finally:
+            self._hotkeys.end_injection()
         self._inserted = desired
         self._metrics["insertions"] = int(self._metrics.get("insertions", 0)) + 1
         self._metrics["backspaces"] = int(self._metrics.get("backspaces", 0)) + plan.backspaces
         self._metrics["characters"] = len(desired)
-        self.preview_changed.emit(desired)
-        # Follow the caret after the text has moved. If this probe fails we do
-        # not lose the session; the cheap focus check still guards updates.
-        try:
-            info = self.input.get_caret()
-            if info.editable and (not self._target.token or info.token == self._target.token
-                                  or self.input.still_same(self._target)):
-                self._target = info
-                self.anchor_changed.emit(info.x, info.y, info.height)
-        except Exception:
-            pass
+
 
     def _maybe_finalize(self) -> None:
         if self.state != FINALIZING or self._transcript is None or not self._final_event_received:
@@ -640,6 +672,8 @@ class DictationController(QObject):
     def _finish_now(self) -> None:
         if self.state == IDLE:
             return
+        if self._target is not None and self._target.selection is None:
+            self._apply_desired(terminal=True)
         now = time.monotonic()
         if self._stop_requested_at is not None:
             self._metrics["total_after_stop_ms"] = (now - self._stop_requested_at) * 1000.0

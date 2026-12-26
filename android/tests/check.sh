@@ -19,7 +19,7 @@ import hashlib, sys, zipfile, json
 from pathlib import Path
 sys.path.insert(0, str(Path("src").resolve()))
 from yuliu.models import ASR_MODEL, LLM_MODEL
-from android.build import SENSEVOICE_FILES
+from android.build import SENSEVOICE_FILES, distribution_notices
 
 expected = {Path(m.path).name: m.sha256 for m in ASR_MODEL.files}
 with zipfile.ZipFile(sys.argv[1]) as apk:
@@ -31,6 +31,8 @@ with zipfile.ZipFile(sys.argv[1]) as apk:
     assert [n for n in names if n.endswith(".gguf")] == ["assets/" + LLM_MODEL.files[0].name]
     for notice in ("models-Apache-2.0.txt", "models-NOTICE.txt", "SenseVoice-MODEL_LICENSE.md"):
         assert apk.read("assets/" + notice) == (Path("android/licenses") / notice).read_bytes()
+    for source, target in distribution_notices():
+        assert source.stat().st_size and apk.read(target) == source.read_bytes(), target
     prefix = "assets/sensevoice/"
     assert set(n for n in names if n.startswith(prefix)) == {prefix + n for n in (*SENSEVOICE_FILES, "model.sha256")}
     assert sorted(apk.read(prefix + "model.sha256").decode().splitlines()) == sorted(

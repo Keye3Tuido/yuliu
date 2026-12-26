@@ -68,7 +68,11 @@ public final class Smoke extends Instrumentation {
         EditText box=probeField[0];
         if (!systemInput) runOnMainSync(()->{
             android.view.inputmethod.InputConnection link=box.onCreateInputConnection(new android.view.inputmethod.EditorInfo());
-            EditorSession.start(link==null ? null : s->page.hasWindowFocus() && box.hasFocus() && link.commitText(s,1),Editors::lost);
+            // This isolated writer has no selection callbacks. Reject composition explicitly
+            // so only a final insert at the initial known caret is allowed.
+            EditorSession.start(link==null ? null : s->page.hasWindowFocus() && box.hasFocus()
+                    && box.getSelectionStart()==1 && box.getSelectionEnd()==1 && link.commitText(s,1),
+                    Editors::lost,1,1,true);
         });
         until("no system editor",6000,()->page.hasWindowFocus() && box.hasFocus() && box.isAttachedToWindow()
             && field(service,"current")==null && hasEditor());
@@ -222,6 +226,7 @@ public final class Smoke extends Instrumentation {
             target=getTargetContext();
             page=startActivitySync(new Intent(target,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             until("activity not focused",6500,()->page.hasWindowFocus());
+            until("automatic model preparation",120000,()->ModelFiles.running==null);
             long t=SystemClock.elapsedRealtime();
             runOnMainSync(()->target.startForegroundService(new Intent(target, DictationService.class)));
             until("engine load",45000,()->DictationService.active!=null && (boolean)field(DictationService.active,"loaded"));
@@ -230,6 +235,20 @@ public final class Smoke extends Instrumentation {
             if (liveAudio) { acoustic("acoustic".equals(probe)); report.append(" PASS");code=Activity.RESULT_OK;return; }
             runOnMainSync(()->require(page.moveTaskToBack(true),"no background"));
             until("background",4000,()->!page.hasWindowFocus());
+            runOnMainSync(()->{
+                BroadcastReceiver receiver=(BroadcastReceiver)field(service,"screen");
+                FloatingPad pad=(FloatingPad)field(service,"pad");
+                boolean connected=Build.VERSION.SDK_INT>=33 && DirectInput.connected;
+                receiver.onReceive(service,new Intent(Intent.ACTION_SCREEN_OFF));
+                service.click();
+                require(service.locked() && !service.listening() && !pad.anchor().isShown(),"screen-off must pause");
+                receiver.onReceive(service,new Intent(Intent.ACTION_SCREEN_ON));
+                receiver.onReceive(service,new Intent(Intent.ACTION_USER_PRESENT));
+                require(pad==field(service,"pad") && (!connected || DirectInput.connected),"standby reconnected");
+                require(DictationService.active==service && !service.locked() && !service.listening()
+                        && pad.anchor().isShown(),"unlock must restore standby only");
+                report.append(" STANDBY_OK");
+            });
             verifyMicTimingOnly();
             synthetic(false,false);synthetic(true,false);synthetic(true,true);
             runOnMainSync(()->{target.stopService(new Intent(target,DictationService.class));});

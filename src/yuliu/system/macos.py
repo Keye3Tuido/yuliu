@@ -98,7 +98,7 @@ class MacInput:
         if value is None:
             return None
         try:
-            result = as_mod.AXValueGetValue(value, value_type, None)
+            result = as_mod.AXValueGetValue(value, getattr(as_mod, value_type), None)
             if isinstance(result, tuple) and len(result) == 2:
                 ok, typed = result
                 return typed if ok else None
@@ -106,9 +106,33 @@ class MacInput:
         except Exception:
             return None
 
-    def _caret_box(self, as_mod: Any, element: Any) -> tuple[float, float, float] | None:
+    def _selection(self, as_mod: Any, element: Any, selected: Any) -> tuple[int, int] | None:
+        """AX CFRange uses UTF-16 offsets. Never infer them from the visual anchor."""
+        value = self._typed_value(as_mod, selected, "kAXValueCFRangeType")
+        if value is None:
+            return None
+        try:
+            if isinstance(value, tuple):
+                start, length = value
+            else:
+                start, length = value.location, value.length
+            # Reject kCFNotFound, NSNotFound, invalid types and overflowing endpoints.
+            if type(start) is not int or type(length) is not int or min(start, length) < 0:
+                return None
+            end = start + length
+            if end >= sys.maxsize:
+                return None
+            # Some editors expose a primary selection even for multiple carets.
+            ranges = self._attr(as_mod, element, "AXSelectedTextRanges")
+            if ranges is not None:
+                if len(ranges) != 1 or not as_mod.CFEqual(ranges[0], selected):
+                    return None
+            return start, end
+        except Exception:
+            return None
+
+    def _caret_box(self, as_mod: Any, element: Any, selected: Any) -> tuple[float, float, float] | None:
         """Use AXSelectedTextRange + AXBoundsForRange; return x, y, height."""
-        selected = self._attr(as_mod, element, "AXSelectedTextRange")
         if selected is None:
             return None
         try:
@@ -118,7 +142,7 @@ class MacInput:
             if not (isinstance(result, tuple) and len(result) == 2 and result[0] == 0):
                 return None
             bounds = result[1]
-            rect = self._typed_value(as_mod, bounds, "AXValueCGRectType")
+            rect = self._typed_value(as_mod, bounds, "kAXValueCGRectType")
             if rect is None:
                 return None
             origin = getattr(rect, "origin", None)
@@ -182,11 +206,13 @@ class MacInput:
                 self._focus_element = element
                 self._focus_serial += 1
             token = f"{self._focus_serial}:{role}:{subrole}"
-            box = self._caret_box(as_mod, element)
+            selected = self._attr(as_mod, element, "AXSelectedTextRange")
+            selection = self._selection(as_mod, element, selected)
+            box = self._caret_box(as_mod, element, selected)
             if box is None:
                 # Best-effort visual anchor if bounds are unavailable.
-                pos = self._typed_value(as_mod, self._attr(as_mod, element, "AXPosition"), "AXValueCGPointType")
-                size = self._typed_value(as_mod, self._attr(as_mod, element, "AXSize"), "AXValueCGSizeType")
+                pos = self._typed_value(as_mod, self._attr(as_mod, element, "AXPosition"), "kAXValueCGPointType")
+                size = self._typed_value(as_mod, self._attr(as_mod, element, "AXSize"), "kAXValueCGSizeType")
                 if pos is not None and size is not None:
                     box = (float(pos.x) + float(size.width) - 16.0, float(pos.y) + 12.0, 24.0)
                 else:
@@ -197,7 +223,7 @@ class MacInput:
                         box = (120.0, 120.0, 24.0)
             x, y, height = box
             return CaretInfo(True, x=int(round(x)), y=int(round(y)), height=int(round(height)),
-                             token=token, control=str(role))
+                             token=token, control=str(role), selection=selection)
         except Exception as exc:
             return CaretInfo(False, reason=f"读取输入焦点失败（{type(exc).__name__}）")
 

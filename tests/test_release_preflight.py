@@ -31,7 +31,7 @@ def test_synced_release_inputs(tmp_path):
 
 def test_draft_visibility_and_integrity(tmp_path, monkeypatch):
     assets = []
-    for name in ("Yuliu-Windows-x64.exe", "Yuliu-macOS-arm64.zip", "Yuliu-Android-v1.2.3-arm64.zip",
+    for name in ("Yuliu-Windows-x64.exe", "Yuliu-macOS-arm64.zip", "Yuliu-Android-v1.2.3-arm64.apk",
                  "platform-versions.json", "SHA256SUMS.txt"):
         (tmp_path / name).write_bytes(b"data")
         assets.append(dict(name=name, state="uploaded", size=4, digest="sha256:" + hashlib.sha256(b"data").hexdigest()))
@@ -70,3 +70,13 @@ def test_preflight_precedes_build_and_upload():
     publish = (workflows / "publish-release.yml").read_text(encoding="utf-8")
     assert publish.index("--remote") < publish.index("download-artifact@")
     assert publish.index("gh release upload") < publish.index("--verify-draft")
+    assert 'cp "$APK" "release/Yuliu-Android-v${VERSION}-arm64.apk"' in publish
+    uploads = [line.split() for line in publish.splitlines() if line.strip().startswith("gh release upload")]
+    assert uploads == [[
+        "gh", "release", "upload", '"$TAG"',
+        '"release/Yuliu-Windows-x64.exe"', '"release/Yuliu-macOS-arm64.zip"',
+        '"release/Yuliu-Android-v${VERSION}-arm64.apk"',
+        '"release/platform-versions.json"', '"release/SHA256SUMS.txt"',
+        "--repo", '"$GITHUB_REPOSITORY"',
+    ]]
+    assert "Yuliu-Android-v${VERSION}-arm64.zip" not in publish

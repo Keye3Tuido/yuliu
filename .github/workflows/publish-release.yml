@@ -157,8 +157,12 @@ jobs:
           printf '%s\n' "$BADGING" | grep -Fq "native-code: 'arm64-v8a'"
           python3 - "$APK" <<'PY'
           import sys, zipfile
+          from android.build import distribution_notices
           with zipfile.ZipFile(sys.argv[1]) as z:
               names = set(z.namelist())
+              assert len(names) == len(z.namelist()), "duplicate APK entries"
+              for source, target in distribution_notices():
+                  assert source.stat().st_size and z.read(target) == source.read_bytes(), target
           required = {
               'assets/encoder.int8.onnx', 'assets/decoder.onnx', 'assets/joiner.int8.onnx',
               'assets/tokens.txt', 'assets/Qwen_Qwen3.5-0.8B-Q4_K_M.gguf',
@@ -170,17 +174,8 @@ jobs:
           assert not (required - names), sorted(required - names)
           print('Android signature, alignment, package/version, arm64-v8a ABI, seven weights and notices verified')
           PY
-          mkdir -p bundle/licenses
-          cp "$APK" bundle/Yuliu-Android-arm64.apk
-          (cd bundle && sha256sum Yuliu-Android-arm64.apk > SHA256SUMS.txt)
-          cp android/THIRD-PARTY.md bundle/THIRD-PARTY.md
-          cp android/licenses/upstream/*.txt bundle/licenses/
-          cp android/licenses/models-Apache-2.0.txt android/licenses/models-NOTICE.txt android/licenses/SenseVoice-MODEL_LICENSE.md bundle/licenses/
-          BUNDLE="$PWD/release/Yuliu-Android-v${VERSION}-arm64.zip"
-          (cd bundle && zip -X -q -r "$BUNDLE" .)
-          unzip -tq "$BUNDLE"
-          test "$(unzip -p "$BUNDLE" Yuliu-Android-arm64.apk | sha256sum | awk '{print $1}')" = "$(sha256sum "$APK" | awk '{print $1}')"
-          test "$(unzip -p "$BUNDLE" SHA256SUMS.txt | awk '{print $1}')" = "$(sha256sum "$APK" | awk '{print $1}')"
+          cp "$APK" "release/Yuliu-Android-v${VERSION}-arm64.apk"
+          cmp "$APK" "release/Yuliu-Android-v${VERSION}-arm64.apk"
           cp "$WIN" release/Yuliu-Windows-x64.exe
           cp "$MAC" release/Yuliu-macOS-arm64.zip
           python3 scripts/prepare_release.py "$TAG" "$PWD/release" --macos "$VERSION" "$SOURCE_COMMIT" --windows "$VERSION" "$SOURCE_COMMIT" --android "$VERSION" "$ANDROID_VERSION_CODE" "$SOURCE_COMMIT"
@@ -197,5 +192,5 @@ jobs:
           set -euo pipefail
           VERSION="${TAG#v}"
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$SOURCE_COMMIT" --draft --title "语流 $TAG" --notes-file "docs/releases/$TAG.md"
-          gh release upload "$TAG" "release/Yuliu-Windows-x64.exe" "release/Yuliu-macOS-arm64.zip" "release/Yuliu-Android-v${VERSION}-arm64.zip" "release/platform-versions.json" "release/SHA256SUMS.txt" --repo "$GITHUB_REPOSITORY"
+          gh release upload "$TAG" "release/Yuliu-Windows-x64.exe" "release/Yuliu-macOS-arm64.zip" "release/Yuliu-Android-v${VERSION}-arm64.apk" "release/platform-versions.json" "release/SHA256SUMS.txt" --repo "$GITHUB_REPOSITORY"
           python3 scripts/release_preflight.py "$TAG" "$ANDROID_VERSION_CODE" --verify-draft "$SOURCE_COMMIT"

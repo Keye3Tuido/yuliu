@@ -28,22 +28,100 @@ public final class DictationService extends Service {
     private final Press press = new Press();
     private final Runnable limit = () -> act(press.end(false));
     private FloatingPad pad;
-    private LiveCaption caption;
+    private LiveCaption caption, copyAction;
+    private String partial = "";
+    private final Runnable expireCopy = this::clearCopy;
     private long session;
     private Engines model;
     private Utterance current;
     private EditorSession destination;
     private boolean abandoned;
     private boolean closing, loaded, registered;
+    private boolean paused;
+    private int wakeChecks;
+    private final Runnable wakeCheck = this::restoreStandby;
     private final BroadcastReceiver screen = new BroadcastReceiver() {
-        @Override public void onReceive(Context c, Intent i) { shutdown("锁屏已停止，请重新开启"); }
+        @Override public void onReceive(Context c, Intent i) {
+            if (closing || pad == null) return;
+            if (Intent.ACTION_SCREEN_OFF.equals(i.getAction())) {
+                main.removeCallbacks(wakeCheck);
+                paused = true;
+                EditorSession.discardPending();
+                clearCaption();
+                pad.setPaused(true);
+                cancel();
+                render();
+            } else if (paused) {
+                wakeChecks = 6;
+                restoreStandby();
+            }
+        }
     };
+
+    void restoreStandby() {
+        if (!paused || closing || pad == null) return;
+        main.removeCallbacks(wakeCheck);
+        // SCREEN_ON / USER_PRESENT can precede the keyguard state change.
+        if (!unlocked()) {
+            if (wakeChecks > 0 && getSystemService(PowerManager.class).isInteractive()) {
+                wakeChecks--;
+                main.postDelayed(wakeCheck, 250);
+            }
+            return;
+        }
+        if (!canRecord(this)) { shutdown("麦克风或悬浮窗权限已关闭"); return; }
+        paused = false;
+        pad.setPaused(false);
+        if (loaded && current == null) status = "已待命 · 麦克风关闭";
+        render();
+    }
 
     static void update() { if (refresh != null) refresh.run(); }
     static void editorChanged() {
-        if (active!=null && active.pad!=null) active.pad.fit();
+        if (active!=null && active.pad!=null) {
+            active.clearCopy();
+            active.clearCaption();
+            active.pad.fit();
+        }
     }
-    void padMoved() { if (caption!=null && pad!=null) caption.place(pad.anchor()); }
+    void padMoved() {
+        if (pad == null) return;
+        if (caption != null) caption.place(pad.anchor());
+        if (copyAction != null) copyAction.place(pad.anchor());
+    }
+
+    private void clearCopy() {
+        main.removeCallbacks(expireCopy);
+        if (copyAction != null) copyAction.hide();
+        copyAction = null;
+    }
+
+    private boolean safeToCopy(EditorSession target) {
+        return !closing && active == this && pad != null && !locked() && canRecord(this)
+                && target != null && target.mayCopy();
+    }
+
+    private void offerCopy(EditorSession target, String text) {
+        if (text.isEmpty() || !safeToCopy(target)) return;
+        clearCopy();
+        LiveCaption action = new LiveCaption(pad.anchor());
+        copyAction = action;
+        action.offerCopy(pad.anchor(), () -> {
+            if (copyAction != action) return;
+            clearCopy();
+            if (!safeToCopy(target)) return;
+            try {
+                ClipData clip = ClipData.newPlainText("语流", text);
+                PersistableBundle extras = new PersistableBundle();
+                extras.putBoolean("android.content.extra.IS_SENSITIVE", true);
+                clip.getDescription().setExtras(extras);
+                getSystemService(ClipboardManager.class).setPrimaryClip(clip);
+            } catch (RuntimeException denied) {
+                Toast.makeText(this,"无法复制本段",Toast.LENGTH_SHORT).show();
+            }
+        });
+        main.postDelayed(expireCopy, 15000);
+    }
     private void clearCaption() { if (caption!=null) { caption.hide(); caption=null; } }
     static boolean canRecord(Context c) {
         return c.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -63,7 +141,7 @@ public final class DictationService extends Service {
 
     private void prepare() {
         try {
-            if (!canRecord(this) || getSystemService(KeyguardManager.class).isKeyguardLocked()) {
+            if (!canRecord(this) || !unlocked()) {
                 shutdown("请先解锁并允许麦克风和悬浮窗"); return;
             }
             NotificationManager nm = getSystemService(NotificationManager.class);
@@ -72,7 +150,10 @@ public final class DictationService extends Service {
             startForeground(ID, notice("准备模型"), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
             if (ModelFiles.running!=null) { shutdown("请先等模型准备完成"); return; }
             active = this; modelFailed=false; status = "正在加载语音识别模型，请稍候…";
-            registerReceiver(screen, new IntentFilter(Intent.ACTION_SCREEN_OFF)); registered = true;
+            IntentFilter filter = new IntentFilter(Intent.ACTION_SCREEN_OFF);
+            filter.addAction(Intent.ACTION_SCREEN_ON);
+            filter.addAction(Intent.ACTION_USER_PRESENT);
+            registerReceiver(screen, filter); registered = true;
             pad = new FloatingPad(this); render();
             engineThread.execute(() -> {
                 try {
@@ -117,12 +198,14 @@ public final class DictationService extends Service {
         if (action == Press.Action.NONE) return;
         if (action == Press.Action.START) {
             if (!canRecord(this)) { shutdown("麦克风或悬浮窗权限已关闭"); return; }
+            clearCopy();
+            partial = "";
             destination = EditorSession.begin();
             if (destination == null || locked()) {
                 if (destination != null) destination.cancel();
                 destination = null;
                 press.end(true);
-                status = "请先点选可编辑的非密码输入框，并启用直接输入或语流输入法";
+                status = "请先点选可编辑的非密码输入框，并确认输入服务已连接";
                 render();
                 return;
             }
@@ -148,7 +231,7 @@ public final class DictationService extends Service {
         } else {
             main.removeCallbacks(limit);
             abandoned = action == Press.Action.CANCEL;
-            if (abandoned) { clearCaption(); destination.cancel(); }
+            if (abandoned) { partial = ""; clearCaption(); destination.cancel(); }
             current.end(abandoned);
             status = abandoned ? "已取消" : "正在收尾…";
         }
@@ -157,21 +240,33 @@ public final class DictationService extends Service {
 
     private void showPartial(long id,String text) {
         if (id!=session || closing || abandoned || current==null || destination==null) return;
-        if (locked() || !canRecord(this)) { cancel(); return; }
+        if (locked() || !canRecord(this)) {
+            EditorSession.discardPending();
+            cancel();
+            return;
+        }
         try {
+            partial = text;
             if (destination.preview(text)) { clearCaption(); return; }
-            if (abandoned || closing) return;
+            if (abandoned || closing || !destination.mayCopy()) return;
             if (caption==null) caption=new LiveCaption(pad.anchor());
             caption.show(pad.anchor(),text);
         } catch (RuntimeException unavailable) { cancel(); }
     }
 
-    private boolean locked() { return getSystemService(KeyguardManager.class).isKeyguardLocked(); }
+    private boolean unlocked() {
+        return getSystemService(PowerManager.class).isInteractive()
+                && !getSystemService(KeyguardManager.class).isKeyguardLocked();
+    }
+    boolean locked() { return paused || !unlocked(); }
 
     void focusLost() {
-        if (current == null || closing) return;
+        if (current == null || closing || abandoned) return;
+        EditorSession target = destination;
+        String latest = partial;
         cancel();
-        status = "输入框已切换，本段已取消";
+        offerCopy(target, latest);
+        status = "输入位置已变化，已停止写入";
         render();
     }
 
@@ -183,11 +278,19 @@ public final class DictationService extends Service {
         current = null;
         EditorSession target = destination;
         destination = null;
+        partial = "";
         try {
             if (abandoned) status = "已取消";
             else if (!error.isEmpty()) status = error;
             else if (text.isEmpty()) status = "没有听清，请重试";
-            else if (locked() || !canRecord(this) || !target.send(text)) status = "未确认最终写入，输入框可能保留预览";
+            else if (locked() || !canRecord(this)) {
+                EditorSession.discardPending();
+                status = "未解锁或权限已关闭，本段未写入";
+            } else if (!target.send(text, () -> {
+                offerCopy(target, text);
+                status = "未确认最终写入，输入框可能保留预览";
+                render();
+            })) status = "未确认最终写入，输入框可能保留预览";
             else if (model.secondaryFailed) status = "五语复核不可用 · 使用 X-ASR";
             else status = model.fallback ? "修正未通过 · 使用识别原文" : "待命";
         } catch (RuntimeException unavailable) {
@@ -206,12 +309,15 @@ public final class DictationService extends Service {
     }
     boolean listening() { return press.recording(); }
     void down(long t) {
+        if (closing || locked()) return;
         if (!loaded) { Toast.makeText(this,"模型还没准备好。"+status,Toast.LENGTH_SHORT).show(); return; }
         if (current == null || press.recording()) act(press.press(t));
     }
     void up(long t) { act(press.release(t)); }
     void click() { down(SystemClock.uptimeMillis()); up(SystemClock.uptimeMillis()); }
     void cancel() {
+        partial = "";
+        clearCopy();
         if (current == null) return;
         clearCaption();
         if (press.recording()) act(press.end(true));
@@ -228,9 +334,10 @@ public final class DictationService extends Service {
                 status.equals("正在听写"), status.contains("输入框") || status.contains("没有听清")
                         || status.contains("失败") || status.contains("麦克风不可用") || status.contains("无法启动麦克风"));
         update();
-        if (!status.equals(lastNotice)) {
-            lastNotice = status;
-            getSystemService(NotificationManager.class).notify(ID, notice(status));
+        String visible = paused ? "锁屏暂停 · 解锁后恢复待命" : status;
+        if (!visible.equals(lastNotice)) {
+            lastNotice = visible;
+            getSystemService(NotificationManager.class).notify(ID, notice(visible));
         }
     }
     private String lastNotice = "";
@@ -242,8 +349,12 @@ public final class DictationService extends Service {
     private void dispose() {
         if (closing) return;
         closing=true; main.removeCallbacks(limit);
+        main.removeCallbacks(wakeCheck);
         if (current!=null) current.end(true);
-        if (destination != null) destination.cancel();
+        if (active == this) EditorSession.discardPending();
+        destination = null;
+        partial = "";
+        clearCopy();
         if (registered) unregisterReceiver(screen);
         clearCaption();
         if (pad!=null) pad.close();

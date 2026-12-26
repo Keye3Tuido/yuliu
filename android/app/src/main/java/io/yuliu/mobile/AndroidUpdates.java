@@ -32,12 +32,12 @@ final class AndroidUpdates {
 
     static final class Result {
         final State state;
-        final String version, releasePage;
+        final String version, downloadUrl;
 
-        private Result(State state, String version, String releasePage) {
+        private Result(State state, String version, String downloadUrl) {
             this.state = state;
             this.version = version;
-            this.releasePage = releasePage;
+            this.downloadUrl = downloadUrl;
         }
     }
 
@@ -84,14 +84,19 @@ final class AndroidUpdates {
         long versionCode = integer(target, "versionCode");
         String version = target.optString("version"), name = target.optString("name"), hash = target.optString("sha256");
         require(versionCode > 0 && versionCode <= 2100000000 && installedCode > 0 && VERSION.matcher(version).matches());
-        require(("Yuliu-Android-v" + version + "-arm64.zip").equals(name) && HASH.matcher(hash).matches()
+        String base = "Yuliu-Android-v" + version + "-arm64";
+        boolean apk = (base + ".apk").equals(name);
+        require((apk || (base + ".zip").equals(name)) && HASH.matcher(hash).matches()
                 && COMMIT.matcher(target.optString("sourceCommit")).matches());
         JSONObject packageAsset = asset(release, name);
         require(packageAsset != null);
-        require(validateAsset(tag, name, packageAsset).equals(target.opt("url")));
+        String downloadUrl = validateAsset(tag, name, packageAsset);
+        require(downloadUrl.equals(target.opt("url")));
         require(integer(target, "size") == integer(packageAsset, "size")
                 && ("sha256:" + hash).equals(packageAsset.opt("digest")));
-        return versionCode > installedCode ? new Result(State.AVAILABLE, version, RELEASES + "tag/" + tag) : UP_TO_DATE;
+        // Older batches included the APK and notices in a ZIP. Keep their release-page instructions.
+        if (versionCode <= installedCode) return UP_TO_DATE;
+        return new Result(State.AVAILABLE, version, apk ? downloadUrl : RELEASES + "tag/" + tag);
     }
 
     private static String releaseTag(JSONObject release) throws IOException {

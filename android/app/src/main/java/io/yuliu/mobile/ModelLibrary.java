@@ -10,6 +10,7 @@ final class ModelLibrary {
     static final String ASR="speech", FIX="fix", DEFAULT="default", OFF="off";
     static final String SENSE="sensevoice";
     private static final String DUAL="speech.dual";
+    private static final String PREPARED="bundled.prepared.v1", FIX_REMOVED="fix.removed";
     // Only the instrumentation wrapper implements this, never an app preference.
     interface CustomCardProbe {}
     final Context app;
@@ -35,6 +36,12 @@ final class ModelLibrary {
         // Keep saved cards intact without reactivating an old service.
         if (app instanceof CustomCardProbe || DEFAULT.equals(id) || builtInSpeech(kind,id)) return id;
         return fallback;
+    }
+    boolean prepared() { return prefs.getBoolean(PREPARED,false); }
+    void markPrepared() { prefs.edit().putBoolean(PREPARED,true).apply(); }
+    boolean prepareCorrection() {
+        // Old versions left fix=off after the user disabled and removed Qwen.
+        return !prefs.getBoolean(FIX_REMOVED,false) && (!prefs.contains(FIX) || DEFAULT.equals(selected(FIX)));
     }
     boolean dual() {
         // Older installs stored the primary ID but had no explicit dual preference.
@@ -123,6 +130,7 @@ final class ModelLibrary {
         if (!DEFAULT.equals(id) && !OFF.equals(id) && !builtInSpeech(kind,id) && !kind.equals(get(id).optString("kind"))) throw new IllegalArgumentException("模型类别不符");
         SharedPreferences.Editor edit=prefs.edit().putString(kind,id);
         if (ASR.equals(kind)) edit.putBoolean(DUAL,dual);
+        if (FIX.equals(kind) && DEFAULT.equals(id)) edit.remove(FIX_REMOVED);
         if (!edit.commit()) throw new IllegalStateException("模型设置未能保存");
     }
     static String fresh() { return UUID.randomUUID().toString().replace("-", ""); }
@@ -135,6 +143,7 @@ final class ModelLibrary {
             if (home.exists() && !home.delete()) throw new IllegalStateException("目录仍在使用");
         }
         SharedPreferences.Editor edit=prefs.edit().remove("card."+id);
+        if (FIX.equals(kind) && DEFAULT.equals(id)) edit.putBoolean(FIX_REMOVED,true);
         if (!DEFAULT.equals(id)) {
             String prefix=ModelCardSettings.prefix(kind,id);
             for (String key:prefs.getAll().keySet()) if (key.startsWith(prefix)) edit.remove(key);

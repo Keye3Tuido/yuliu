@@ -119,6 +119,35 @@ public final class InputTest {
         assert f.session.send("不重复") && f.commits == 1 && f.selections == 0;
     }
 
+    private static void firstFocus() {
+        // Android can deliver a valid initial caret but no onUpdateSelection until the first edit.
+        Field first = new Field(false, false);
+        assert first.session.preview("你") && first.value.toString().equals("甲你乙");
+        assert first.session.preview("你好");
+        assert first.commits == 1; // Do not append until the editor acknowledges the first write.
+        first.report();
+        assert first.value.toString().equals("甲你好乙");
+        first.report();
+        assert first.session.send("你好") && first.commits == 2;
+
+        Field silent = new Field(false, false);
+        assert silent.session.preview("一");
+        assert silent.session.preview("一二");
+        silent.deadline.run();
+        assert silent.interruptions == 1 && silent.commits == 1;
+        assert !silent.session.send("一二三");
+
+        Field late = new Field(false, false);
+        late.session.finish();
+        EditorSession pending = EditorSession.start(late, () -> late.interruptions++, -1, -1, false);
+        assert EditorSession.begin() == pending;
+        assert !pending.preview("位置未知") && late.commits == 0;
+        pending.selection(-1, -1, 1, 1, -1, -1);
+        assert pending.preview("就绪") && late.value.toString().equals("甲就绪乙");
+        pending.selection(1, 1, 3, 3, -1, -1);
+        assert pending.send("就绪") && late.commits == 1;
+    }
+
     private static void ownershipLost() {
         for (boolean ime : new boolean[]{false, true}) {
             Field f = new Field(ime, true);
@@ -177,9 +206,6 @@ public final class InputTest {
         assert EditorSession.begin() == unsupported;
         assert !unsupported.preview("不支持临时输入");
         assert unsupported.send("只写一次") && committed.toString().equals("只写一次");
-        Field noReports = new Field(false, false);
-        assert !noReports.session.preview("不能尝试");
-        assert noReports.session.send("一次") && noReports.commits == 1;
         for (boolean ime : new boolean[]{false, true}) {
             for (int[] positions : new int[][]{{-1,-1,-1,-1}, {1,3,-1,-1}, {2,2,1,2}}) {
                 int[] writes = {0};
@@ -188,16 +214,58 @@ public final class InputTest {
                 s.selection(a,b,a,b,positions[2],positions[3]);
                 assert EditorSession.hasEditor() && EditorSession.begin() == s;
                 assert !s.preview("不替换选区") && writes[0] == 0;
-                assert s.send("一次") && writes[0] == 1;
+                int[] failures = {0};
+                assert !s.send("不覆盖", () -> failures[0]++) && writes[0] == 0;
+                assert failures[0] == 1 && !s.send("重复");
             }
         }
+    }
+
+    private static void delayedFinal() {
+        for (boolean ime : new boolean[]{false,true}) {
+            Field f = new Field(ime, false);
+            int[] failures = {0};
+            assert f.session.preview("草稿");
+            assert f.session.send("修订", () -> failures[0]++);
+            f.deadline.run();
+            f.report();
+            assert failures[0] == 1 && f.value.toString().equals("甲草稿乙");
+
+            f = new Field(ime, false);
+            assert f.session.preview("草稿");
+            assert f.session.send("排队终稿", () -> failures[0]++);
+            EditorSession.discardPending();
+            f.report();
+            assert !f.session.send("迟到终稿") && failures[0] == 1;
+            assert f.value.toString().equals("甲草稿乙");
+
+            f = new Field(ime, false);
+            assert f.session.preview("草稿");
+            f.session.cancel();
+            f.start = 0; f.end = 2;
+            f.report();
+            assert f.value.toString().equals("甲草稿乙");
+
+            f = new Field(ime, false);
+            assert f.session.preview("草稿");
+            assert f.session.send("终稿", () -> failures[0]++);
+            f.session.finish();
+            f.report();
+            assert failures[0] == 1 && f.value.toString().equals("甲草稿乙");
+        }
+        int[] writes = {0};
+        EditorSession s = EditorSession.start(v -> { writes[0]++; return true; }, () -> {}, 0, 0, false);
+        assert EditorSession.begin().send("一");
+        assert !EditorSession.begin().send("无回执") && writes[0] == 1;
+        s.selection(0,0,1,1,-1,-1);
+        assert EditorSession.begin().send("二") && writes[0] == 2;
     }
 
     public static void main(String[] args) {
         StringBuilder field = new StringBuilder("甲乙");
         int[] cancel = {0};
         assert EditorSession.begin() == null;
-        EditorSession original = EditorSession.start(s -> { field.insert(1, s); return true; }, () -> cancel[0]++);
+        EditorSession original = EditorSession.start(s -> { field.insert(1, s); return true; }, () -> cancel[0]++, 1, 1, false);
         EditorSession speech = EditorSession.begin();
         assert speech == original && EditorSession.begin() == null;
         assert speech.send("你好，Android！");
@@ -214,7 +282,7 @@ public final class InputTest {
         other.finish();
         assert cancel[0] == 2 && !other.send("回焦") && EditorSession.begin() == null;
         assert field.toString().equals("甲你好，Android！乙");
-        EditorSession.start(text -> false, () -> {});
+        EditorSession.start(text -> false, () -> {}, 0, 0, false);
         assert !EditorSession.begin().send("拒收");
         EditorSession.start(null, () -> {});
         assert EditorSession.begin() == null;
@@ -225,9 +293,11 @@ public final class InputTest {
         assert !Editors.accepts(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD);
         assert !Editors.accepts(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
         imePreview();
+        firstFocus();
         directPreview();
         ownershipLost();
         finalOnly();
+        delayedFinal();
         System.out.println("PASS: IME composing, direct revisions, final translation, withdrawal and stale selection guards");
         System.out.println("PASS: direct insert, at most once, empty, cancel, focus switch, late finish, rejection and passwords");
     }

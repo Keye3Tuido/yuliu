@@ -7,7 +7,7 @@ import android.view.View;
 import android.view.WindowManager;
 import android.widget.TextView;
 
-/** Temporary, non-interactive caption when the editor cannot safely replace a partial. */
+/** Non-interactive partial, or a short-lived explicit copy action without transcript text. */
 final class LiveCaption {
     private final TextView line;
     private final WindowManager wm;
@@ -32,6 +32,14 @@ final class LiveCaption {
         lp.alpha=0.79f; // Stay under Android’s obscuring-opacity limit for touch pass-through.
     }
 
+    void offerCopy(View anchor, Runnable action) {
+        lp.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+        line.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        line.setFilterTouchesWhenObscured(true);
+        line.setOnClickListener(v -> action.run());
+        show(anchor,"点按复制本段");
+    }
+
     void show(View anchor,String text) {
         line.setText(text);
         place(anchor);
@@ -53,6 +61,7 @@ final class LiveCaption {
         if (shown) try { wm.updateViewLayout(line,lp); } catch (RuntimeException unavailable) { hide(); }
     }
     void hide() {
+        line.setOnClickListener(null);
         line.setText("");
         if (!shown) return;
         shown=false;

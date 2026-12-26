@@ -28,7 +28,7 @@ class Clock:
 class FakeInput:
     def __init__(self):
         self.text = ""
-        self.info = CaretInfo(True, 100, 200, 24, "123:456:rid", control="EditControl:Fake")
+        self.info = CaretInfo(True, 100, 200, 24, "123:456:rid", selection=(0, 0), control="EditControl:Fake")
         self.same = True
         self.fail_typing = False
         self.type_calls = 0
@@ -40,9 +40,16 @@ class FakeInput:
     def type_text(self, text):
         if self.fail_typing: raise RuntimeError("no")
         self.text += text; self.type_calls += 1
+        self._move()
+
+    def _move(self):
+        offset = len(self.text.encode("utf-16-le")) // 2
+        self.info = replace(self.info, selection=(offset, offset))
+
     def delete_backward(self, count):
         assert count <= len(self.text)
         self.text = self.text[:-count]
+        self._move()
 
 
 class FakeCapture:
@@ -159,6 +166,7 @@ def mac_focus(env, monkeypatch):
         "AXRole": "AXTextField", "AXSubrole": field.subrole, "AXEnabled": field.enabled,
     }.get(key))
     monkeypatch.setattr(adapter, "_caret_box", lambda *_: (field.x, 50, 20))
+    monkeypatch.setattr(adapter, "_selection", lambda *_: fake.info.selection)
     monkeypatch.setattr(fake, "get_caret", adapter.get_caret)
     monkeypatch.setattr(fake, "still_same", adapter.still_same)
     return field
@@ -206,6 +214,72 @@ def test_mac_native_wrapper_identity(env, mac_focus, monkeypatch):
         assert controller._refresh_target()
     assert not controller._refresh_target()
     assert controller.state == IDLE
+
+
+@pytest.mark.parametrize("selection", [(0, 0), (1, 3), None])
+def test_same_field_position_loss_blocks_revision(env, selection):
+    c, inp, _, _, _, _, _, previews, _ = env
+    start(c)
+    c._on_asr_update(c._generation, "测试😀", False)
+    assert inp.info.selection == (4, 4)
+    inp.info = replace(inp.info, selection=selection)
+    c._on_asr_update(c._generation, "新结果", False)
+    assert c.state == IDLE and inp.text == "测试😀"
+    assert previews[-1] == "新结果"
+
+
+def test_caret_moves_during_backspaces(env, monkeypatch):
+    c, inp, *_ = env
+    start(c)
+    c._on_asr_update(c._generation, "原始结果", False)
+    delete = inp.delete_backward
+    def moved(n):
+        delete(n)
+        inp.info = replace(inp.info, selection=(1, 1))
+    monkeypatch.setattr(inp, "delete_backward", moved)
+    c._on_asr_update(c._generation, "新结果", False)
+    assert inp.text == "原始结" and c.state == IDLE
+
+
+@pytest.mark.parametrize("selection,collapsed,expected", [((1, 2), False, ""), (None, False, ""), (None, True, "终稿")])
+def test_uncertain_caret_never_backspaces(env, selection, collapsed, expected):
+    c, inp, _, _, _, _, _, previews, _ = env
+    inp.info = replace(inp.info, selection=selection, collapsed=collapsed)
+    start(c)
+    c._on_asr_update(c._generation, "预览", False)
+    assert not inp.text
+    c.request_toggle()
+    c._on_asr_update(c._generation, "终稿", True)
+    assert c.state == IDLE and inp.text == expected and previews[-1] == "终稿"
+
+
+def test_late_final_cannot_replace_after_same_field_jump(env):
+    c, inp, _, _, _, _, _, previews, _ = env
+    start(c)
+    c._on_asr_update(c._generation, "草稿", False)
+    c.request_toggle()
+    inp.info = replace(inp.info, selection=(0, 0))
+    c._on_asr_update(c._generation, "终稿", True)
+    assert c.state == IDLE and inp.text == "草稿" and previews[-1] == "终稿"
+
+
+def test_lost_probe_never_reanchors_during_refresh(env, monkeypatch):
+    c, inp, *_ = env
+    start(c)
+    c._on_asr_update(c._generation, "已经输入", False)
+    def unavailable():
+        raise RuntimeError("lost selection")
+    monkeypatch.setattr(inp, "get_caret", unavailable)
+    assert not c._refresh_target()
+    assert c.state == IDLE and inp.text == "已经输入"
+
+
+def test_editor_dropped_injected_text(env, monkeypatch):
+    c, inp, *_ = env
+    start(c)
+    monkeypatch.setattr(inp, "type_text", lambda text: None)
+    c._on_asr_update(c._generation, "文字", False)
+    assert c.state == IDLE and inp.text == ""
 
 
 def test_mac_identity_error_stops_without_writing(env, mac_focus, monkeypatch):

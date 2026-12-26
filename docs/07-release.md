@@ -18,7 +18,7 @@
 
 ## 发一批正式版本
 
-三端同版本重建时，提交前先用 Python 3.11+ 执行 `python scripts/release_preflight.py v0.4.1 5 --remote`（替换目标标签和 Android versionCode）。检查三个平台版本、包元数据、发布说明和已有标签及草稿，任何失败先处理。此命令只读，分平台复用旧包的批次仍按下方清单核实。
+三端同版本重建时，提交前先用 Python 3.11+ 执行 `python scripts/release_preflight.py v0.4.2 6 --remote`（替换目标标签和 Android versionCode）。检查三个平台版本、包元数据、发布说明和已有标签及草稿，任何失败先处理。此命令只读，分平台复用旧包的批次仍按下方清单核实。
 
 推送后先等同一提交的 CI 全绿，再触发桌面双平台及 Android 工作流。确认两次构建和发布工作流使用同一 main 提交。草稿校验只轮询读取，若上传后失败先核对已有草稿、五个附件及摘要，不重复创建或覆盖。
 
@@ -32,10 +32,10 @@
 
 - [桌面版本](../src/yuliu/__init__.py)由 `MACOS_VERSION` 和 `WINDOWS_VERSION` 分别控制，Mac 包的两个版本字段从前者读取。Python 工程版本不是客户端更新判据。Android 单独维护 [versionName 和 versionCode](../android/app/src/main/AndroidManifest.xml)。
 - 按本次批准的提交，从 `main` 手动运行[桌面工作流](../.github/workflows/release.yml)，勾选 `build_macos`；单独运行 [Android 签名工作流](../.github/workflows/android-sign.yml)。核对运行的 `headSha`。两项工作流都不创建公开版本；等 Android 的 `release` 环境审批和正式签名完成。
-- 逐一核验来源、签名、包内版本、架构与许可证。将 `Yuliu-macOS-arm64.zip`、`Yuliu-Windows-x64.exe`、`Yuliu-Android-v0.4.0-arm64.zip` 放到同一暂存目录。以下为首批三端同升版示例，`SHA` 是核实过的完整源码提交；复用原件时必须传该包原本的版本与提交。
+- 逐一核验来源、签名、包内版本、架构与许可证。将 `Yuliu-macOS-arm64.zip`、`Yuliu-Windows-x64.exe`、`Yuliu-Android-v<版本>-arm64.apk` 放到同一暂存目录。Android 正式 APK 不再外套 ZIP；首批切换时提醒 0.4.0 和 0.4.1 用户从发布页手动升级。以下变量代表实际批次、平台版本和已核验的完整源码提交。
 
 ```sh
-python scripts/prepare_release.py v0.4.0 "$STAGE" --macos 0.4.0 "$SHA" --windows 0.4.0 "$SHA" --android 0.4.0 4 "$SHA"
+python scripts/prepare_release.py "$TAG" "$STAGE" --macos "$MAC_VERSION" "$MAC_SHA" --windows "$WIN_VERSION" "$WIN_SHA" --android "$ANDROID_VERSION" "$ANDROID_CODE" "$ANDROID_SHA"
 ```
 
 - [组装脚本](../scripts/prepare_release.py)只计算大小和 SHA-256，不代替签名与版本核验。把三包、`platform-versions.json`、`SHA256SUMS.txt` 一起上传到同一草稿，目标是完整提交。逐一比对五个附件的名称、大小和 GitHub 摘要，再公开为正式版并将该批设为 Latest。回读最新标签及其目标提交，确认三份下载和两份清单与本地一致。

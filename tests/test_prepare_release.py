@@ -8,7 +8,7 @@ import pytest
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "prepare_release.py"
-NAMES = ("Yuliu-macOS-arm64.zip", "Yuliu-Windows-x64.exe", "Yuliu-Android-v0.3.5-arm64.zip")
+NAMES = ("Yuliu-macOS-arm64.zip", "Yuliu-Windows-x64.exe", "Yuliu-Android-v0.3.5-arm64.apk")
 
 
 def prepare(directory, *, batch="v0.4.0", android_code="5", android_commit="a" * 40):
@@ -70,6 +70,8 @@ def test_desktop_bundle_size_limit(tmp_path, monkeypatch, platform, arch, name):
 def test_invalid_inputs_do_not_produce_metadata(tmp_path, missing, options):
     for name in NAMES[:-1] if missing else NAMES:
         (tmp_path / name).write_bytes(b"package")
+    if missing:
+        (tmp_path / NAMES[-1]).with_suffix(".zip").write_bytes(b"legacy package")
     result = prepare(tmp_path, **options)
     assert result.returncode != 0
     assert not (tmp_path / "platform-versions.json").exists()

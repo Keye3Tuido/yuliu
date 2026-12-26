@@ -16,7 +16,8 @@ final class ModelProbe {
         ModelLibrary lib=new ModelLibrary(app);
         long t=SystemClock.elapsedRealtime();
         // Keep synthetic cards away from the installed app even if the test process dies.
-        if (action.startsWith("cards") || action.equals("dual")) {
+        boolean prepare=action.equals("prepare");
+        if (action.startsWith("cards") || action.equals("dual") || prepare) {
             File privateRoot=new File(app.getCacheDir(),"model-probe");
             purge(privateRoot);
             if(!privateRoot.isDirectory() && !privateRoot.mkdirs()) throw new IOException("test directory");
@@ -31,11 +32,36 @@ final class ModelProbe {
                 }
             }
             class LegacyContext extends ProbeContext implements ModelLibrary.CustomCardProbe {}
-            Context isolated=action.equals("dual") ? new ProbeContext() : new LegacyContext();
+            Context isolated=prepare || action.equals("dual") ? new ProbeContext() : new LegacyContext();
             ModelLibrary local=new ModelLibrary(isolated);
             try {
                 check(local.prefs.edit().clear().commit(),"test setup");
-                if (action.equals("dual")) {
+                if (prepare) {
+                    check(ModelFiles.prepareOnce(local),"first launch did not schedule preparation");
+                    check(!ModelFiles.prepareOnce(local),"duplicate startup job");
+                    ModelFiles.IO.submit(()->{}).get(180,TimeUnit.SECONDS);
+                    ModelLibrary reopened=new ModelLibrary(isolated);
+                    check(reopened.prepared() && ModelFiles.running==null,"prepare failed: "+ModelFiles.progress);
+                    check(reopened.dual() && ModelLibrary.OFF.equals(reopened.selected(ModelLibrary.FIX)),"preparation changed defaults");
+                    for (int i=0;i<local.parts(ModelLibrary.ASR).length();i++) {
+                        File part=local.file(ModelLibrary.ASR,ModelLibrary.DEFAULT,i);
+                        check(part.isFile() && part.length()==local.parts(ModelLibrary.ASR).getJSONObject(i).getLong("size"),"missing ASR part");
+                    }
+                    for (String file:new String[]{"model.int8.onnx","tokens.txt"})
+                        check(new File(local.dir(ModelLibrary.ASR,ModelLibrary.SENSE),file).length()>0,"missing SenseVoice part");
+                    check(local.ready(ModelLibrary.FIX,ModelLibrary.DEFAULT),"missing Qwen");
+                    check(!ModelFiles.prepareOnce(reopened),"repeated extraction");
+                    local.remove(ModelLibrary.FIX,ModelLibrary.DEFAULT);
+                    check(!reopened.prepareCorrection() && !ModelFiles.prepareOnce(reopened),"removed Qwen restored");
+                    check(local.prefs.edit().clear().commit(),"legacy setup");
+                    local.select(ModelLibrary.ASR,ModelLibrary.SENSE);
+                    local.select(ModelLibrary.FIX,ModelLibrary.OFF);
+                    check(ModelFiles.prepareOnce(reopened),"legacy preparation");
+                    ModelFiles.IO.submit(()->{}).get(180,TimeUnit.SECONDS);
+                    check(local.prepared() && !local.ready(ModelLibrary.FIX,ModelLibrary.DEFAULT),"restored disabled Qwen");
+                    check(ModelLibrary.SENSE.equals(local.selected(ModelLibrary.ASR)) && !local.dual(),"lost explicit ASR");
+                    report.append(" PREPARE_OFFLINE_OK");
+                } else if (action.equals("dual")) {
                     check(local.dual() && ModelLibrary.OFF.equals(local.selected(ModelLibrary.FIX)),"new defaults");
                     check(local.prefs.edit().putString(ModelLibrary.ASR,ModelLibrary.DEFAULT).commit(),"old preferences");
                     check(new ModelLibrary(isolated).dual(),"old default did not adopt dual");
@@ -131,7 +157,7 @@ final class ModelProbe {
                     owner.runOnMainSync(()->{
                         android.widget.EditText box=new android.widget.EditText(app); box.setText("甲乙");box.setSelection(1);
                         android.view.inputmethod.InputConnection conn=box.onCreateInputConnection(new android.view.inputmethod.EditorInfo());
-                        EditorSession.start(v->conn.commitText(v,1),Editors::lost);
+                        EditorSession.start(v->conn.commitText(v,1),Editors::lost,1,1,false);
                         EditorSession dest=EditorSession.begin();
                         check(dest!=null && dest.send(insertion) && !dest.send(insertion),"duplicate submit");
                         check(box.getText().toString().equals("甲"+insertion+"乙"),"caret mismatch");

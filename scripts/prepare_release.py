@@ -63,7 +63,7 @@ def main():
             asset(args.directory, args.batch, "macos", "arm64", "Yuliu-macOS-arm64.zip", *args.macos),
             asset(args.directory, args.batch, "windows", "x64", "Yuliu-Windows-x64.exe", *args.windows),
             asset(args.directory, args.batch, "android", "arm64-v8a",
-                  f"Yuliu-Android-v{version}-arm64.zip", version, commit, versionCode=int(code)),
+                  f"Yuliu-Android-v{version}-arm64.apk", version, commit, versionCode=int(code)),
         ]
         manifest = {"schema": 1, "kind": "release-inventory", "batch": args.batch, "platforms": packages}
         sums = "".join(f'{p["sha256"]}  {p["name"]}\n' for p in packages)

@@ -36,13 +36,13 @@ gh api "repos/Keye3Tuido/yuliu/actions/runs/$RUN_ID/artifacts" --jq '.artifacts[
 - **正式证书 SHA-256**：`121d3fc4309bd1e48a463af5aa7ca49ded530e0e2e797f2f3c18d2a8365b3385`。同时对照[签名工作流](../.github/workflows/android-sign.yml)固定的指纹，核对包名、版本、SDK 和 ABI。当前为 Android 10 及以上（最低 SDK 29）和 ARM64（`arm64-v8a`）；以后以该版经审核的清单为准。
 - 按条目名称与解压后 SHA-256 比对候选和正式 APK，签名之外的文件应完全一致。只排除真实签名条目，不忽略整个 `META-INF`。核对内置模型与源码清单，排除测试音频、签名材料和不应随包分发的文件。
 - 按实际打包组件附原版许可证和公告。当前范围是语流 MIT、X-ASR 模型、sherpa-onnx、ONNX Runtime（含第三方公告）、llama.cpp 及相应第三方许可。可参考[依赖许可证清单](../docs/05-licenses.md)，但不要用清单代替上游许可原文。0.4.0 起 Qwen 与 SenseVoiceSmall 权重也在包内。确认七个模型文件均按 DEFLATE 压缩，解压后 X-ASR 和 Qwen 与桌面清单摘要一致，SenseVoiceSmall 与构建脚本中固定的五语版本摘要一致；分发时附 [来源](licenses/models-NOTICE.txt)、[SenseVoiceSmall 授权与署名](licenses/SenseVoice-MODEL_LICENSE.md) 和 [Apache-2.0 全文](licenses/models-Apache-2.0.txt)。
-- 将正式 APK、APK 的 SHA-256、第三方声明与许可全文打入 `Yuliu-Android-v<版本>-arm64.zip`。另生成 `SHA256SUMS-Android-v<版本>.txt`，记录 **ZIP** 的 SHA-256。解包复核其中 APK 与正式产物一致。
+- 确认 APK 内的 `assets/THIRD-PARTY.md` 和 `assets/licenses/` 与源文件一致。将签名产物原样复制为 `Yuliu-Android-v<版本>-arm64.apk`，核对字节一致；外部清单直接记录 APK 摘要。不要重打包、重新签名或另套 ZIP。
 
 发布说明写明兼容系统、ABI、功能变更、实际测试范围和已知限制。注明正式包不能覆盖开发签名版；卸载开发版会删除应用内数据和模型。只实测过同源码开发包时，不宣称正式包已上机实测。
 
 ## 4. 交付给联合发布批次
 
-1. 将 Android 安装 ZIP、外部摘要、本平台版本、`versionCode`、签名运行链接与实际源码 SHA 纳入联合发布批次。换用新批次不会改变 Android 的版本判定。
+1. 将 Android 正式 APK、外部摘要、本平台版本、`versionCode`、签名运行链接与实际源码 SHA 纳入联合发布批次。换用新批次不会改变 Android 的版本判定。
 2. 不把 Android 签名完成当作联合发布完成，等 macOS 和 Windows 包也核验通过，再按[联合发布手册](../docs/07-release.md#发一批正式版本)公开。
 3. 回读 Android 下载和版本映射，确认它指向本次校验过的包；版本未推进时，已有同版本客户端不应更新。保留历史 Android 独立发布和旧桌面客户端依赖的下载路径。
 

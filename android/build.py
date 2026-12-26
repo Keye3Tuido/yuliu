@@ -228,6 +228,20 @@ def model_assets(work):
     return weights
 
 
+def distribution_notices():
+    """Preserve the relative license links from the standalone distribution."""
+    base = ROOT / "android"
+    yield base / "THIRD-PARTY.md", "assets/THIRD-PARTY.md"
+    licenses = base / "licenses"
+    for name in ("models-Apache-2.0.txt", "models-NOTICE.txt", "SenseVoice-MODEL_LICENSE.md"):
+        yield licenses / name, "assets/licenses/" + name
+    upstream = sorted((licenses / "upstream").glob("*.txt"))
+    if not upstream:
+        raise ValueError("Missing upstream licenses")
+    for source in upstream:
+        yield source, "assets/licenses/" + source.name
+
+
 def package(work, ks, password):
     compiled, dex, lib = work / "classes", work / "dex", work / "lib" / ARM
     for d in (compiled, dex, lib):
@@ -256,6 +270,8 @@ def package(work, ks, password):
         bundle_sensevoice(apk, sensevoice)
         for notice in ("models-Apache-2.0.txt", "models-NOTICE.txt", "SenseVoice-MODEL_LICENSE.md"):
             apk.write(ROOT / "android" / "licenses" / notice, "assets/" + notice)
+        for source, target in distribution_notices():
+            apk.write(source, target, compress_type=zipfile.ZIP_DEFLATED)
         apk.write(work / "model.sha256", "assets/model.sha256")
         apk.write(work / "models.json", "assets/models.json")
         apk.write(license_file, "assets/llama-LICENSE.txt")

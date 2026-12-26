@@ -14,6 +14,10 @@ INPUT_KEYBOARD = 1
 VK_BACK = 0x08
 TOKEN_QUERY = 0x0008
 TOKEN_ELEVATION = 20
+EM_GETSEL = 0x00B0
+SMTO_ABORTIFHUNG = 0x0002
+SMTO_ERRORONEXIT = 0x0020
+_EDIT_CLASSES = {"edit", "richedit20w", "richedit50w", "richeditd2d", "richeditd2dpt"}
 
 
 class _MOUSEINPUT(ctypes.Structure):
@@ -75,6 +79,41 @@ _user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(winty
 _user32.GetWindowThreadProcessId.restype = wintypes.DWORD
 _user32.GetGUIThreadInfo.argtypes = [wintypes.DWORD, ctypes.POINTER(_GUITHREADINFO)]
 _user32.GetGUIThreadInfo.restype = wintypes.BOOL
+_user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+_user32.GetClassNameW.restype = ctypes.c_int
+_user32.IsWindowUnicode.argtypes = [wintypes.HWND]
+_user32.IsWindowUnicode.restype = wintypes.BOOL
+# EM_GETSEL uses two output pointers for WPARAM and LPARAM, not the packed 16-bit result.
+_user32.SendMessageTimeoutW.argtypes = [
+    wintypes.HWND, wintypes.UINT, ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(wintypes.DWORD),
+    wintypes.UINT, wintypes.UINT, ctypes.POINTER(ULONG_PTR),
+]
+_user32.SendMessageTimeoutW.restype = ctypes.c_ssize_t
+
+
+def _native_selection(ctrl: object, focus: int) -> tuple[int, int] | None:
+    # UIA TextPattern bounds are pixels. Its Character unit can be a grapheme,
+    # not a UTF-16 offset. Never fetch text to reconstruct an index.
+    try:
+        if not focus or int(ctrl.NativeWindowHandle or 0) != focus:
+            return None
+        name = ctypes.create_unicode_buffer(64)
+        if not _user32.GetClassNameW(focus, name, len(name)):
+            return None
+        if name.value.lower() not in _EDIT_CLASSES or not _user32.IsWindowUnicode(focus):
+            return None
+        start, end = wintypes.DWORD(0xFFFFFFFF), wintypes.DWORD(0xFFFFFFFF)
+        result = ULONG_PTR()
+        ok = _user32.SendMessageTimeoutW(
+            focus, EM_GETSEL, ctypes.byref(start), ctypes.byref(end),
+            SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT, 50, ctypes.byref(result),
+        )
+        if ok and start.value <= end.value <= 0x7FFFFFFF:
+            return start.value, end.value
+    except Exception:
+        # Stale UIA elements or inaccessible windows cannot prove a caret position.
+        return None
+    return None
 
 
 def _event(scan: int = 0, vk: int = 0, flags: int = 0) -> _INPUT:
@@ -180,7 +219,7 @@ class WindowsInput:
         info = _GUITHREADINFO()
         info.cbSize = ctypes.sizeof(_GUITHREADINFO)
         ok = _user32.GetGUIThreadInfo(tid, ctypes.byref(info))
-        focus = int(info.hwndFocus or fg) if ok else int(fg)
+        focus = int(info.hwndFocus or 0) if ok else 0
         caret = int(info.hwndCaret or 0) if ok else 0
         return int(fg), int(pid.value), focus, caret
 
@@ -206,7 +245,7 @@ class WindowsInput:
         quick = self._quick()
         if quick is None:
             return CaretInfo(False, reason="没有前台窗口")
-        prefix = self._quick_prefix()
+        prefix = f"{quick[0]}:{quick[2]}"
         try:
             import uiautomation as auto
         except Exception:
@@ -250,9 +289,26 @@ class WindowsInput:
             if not runtime:
                 runtime = f"{int(getattr(ctrl, 'NativeWindowHandle', 0) or 0)}"
             token = prefix + ":" + runtime
-            x, y, height = self._caret_point(ctrl)
+            try:
+                selections = ctrl.GetTextPattern().GetSelection() or []
+            except Exception:
+                selections = []
+            x, y, height = self._caret_point(ctrl, selections)
+            selection = _native_selection(ctrl, quick[2])
+            collapsed = False
+            if selection is None and len(selections) == 1:
+                # A single degenerate UIA range proves insertion is non-destructive,
+                # but cannot authorize later backspaces without a UTF-16 offset.
+                try:
+                    only = selections[0]
+                    endpoint = auto.TextPatternRangeEndpoint
+                    collapsed = only.CompareEndpoints(endpoint.Start, only, endpoint.End) == 0
+                except Exception:
+                    pass
+            if self._quick_prefix() != prefix:
+                return CaretInfo(False, token=prefix, reason="读取光标时输入焦点已改变")
             return CaretInfo(True, x=x, y=y, height=height, token=token,
-                             control=control_label)
+                             control=control_label, selection=selection, collapsed=collapsed)
         except Exception as exc:
             return CaretInfo(False, token=prefix, reason=f"读取输入框状态失败（{type(exc).__name__}）")
 
@@ -265,12 +321,10 @@ class WindowsInput:
         return default if value is None else value
 
     @staticmethod
-    def _caret_point(ctrl: object) -> tuple[int, int, int]:
+    def _caret_point(ctrl: object, selections: list) -> tuple[int, int, int]:
         # TextPattern selection bounds are the true caret on WinUI RichEdit
         # and most Chromium/Electron inputs.
         try:
-            pattern = ctrl.GetTextPattern()
-            selections = pattern.GetSelection()
             rects: list[tuple[float, float, float, float]] = []
             for selection in selections:
                 for rect in selection.GetBoundingRectangles():

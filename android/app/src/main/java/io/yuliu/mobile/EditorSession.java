@@ -4,7 +4,7 @@ package io.yuliu.mobile;
 final class EditorSession {
     interface Writer {
         boolean submit(String text);
-        default boolean finishOtherComposition() { return true; }
+        default boolean allowCopy() { return false; }
         default boolean compose(String text) { return false; }
         default boolean select(int start, int end) { return false; }
         default void after(long millis, Runnable timeout) {}
@@ -17,7 +17,8 @@ final class EditorSession {
     private final Runnable interrupted;
     private final boolean ime;
     private int start, end, compStart = -1, compEnd = -1, anchor;
-    private boolean reported, armed, ending, live;
+    private boolean armed, ending, live, awaitingInitial;
+    private Runnable finalFailure;
     private String shown = "", queued;
     private Wait waiting = Wait.NONE;
     private long deadline, request;
@@ -28,6 +29,7 @@ final class EditorSession {
         this.start = start;
         this.end = end;
         this.ime = ime;
+        awaitingInitial = start == -1 && end == -1;
     }
 
     static EditorSession start(Writer writer, Runnable interrupted) {
@@ -43,6 +45,19 @@ final class EditorSession {
 
     static boolean hasEditor() { return focused != null; }
 
+    boolean mayCopy() {
+        try { return focused == this && writer.allowCopy(); }
+        catch (RuntimeException unavailable) { return false; }
+    }
+
+    // Do not let a queued command survive a service stop and subsequent restart.
+    static void discardPending() {
+        if (focused != null && focused.armed) {
+            focused.start = focused.end = -1;
+            focused.release();
+        }
+    }
+
     void finish() {
         if (focused != this) return;
         focused = null;
@@ -50,7 +65,8 @@ final class EditorSession {
     }
 
     private void release() {
-        armed = ending = false;
+        armed = ending = awaitingInitial = false;
+        finalFailure = null;
         waiting = Wait.NONE;
         queued = null;
         shown = "";
@@ -67,9 +83,9 @@ final class EditorSession {
         if (s == null || s.armed) return null;
         s.armed = true;
         s.anchor = s.start;
-        // A direct connection cannot report command failures. Require evidence that
-        // this editor actually sends selection notifications before committing a draft.
-        s.live = (s.ime || s.reported) && s.start >= 0 && s.start == s.end
+        // EditorInfo supplies the initial caret; some editors only notify after a write.
+        // Every subsequent direct edit still waits for a matching selection callback.
+        s.live = s.start >= 0 && s.start == s.end
                 && s.compStart == -1 && s.compEnd == -1;
         return s;
     }
@@ -78,16 +94,21 @@ final class EditorSession {
         return live && request(text, false);
     }
 
-    boolean send(String result) {
+    boolean send(String result) { return send(result, null); }
+
+    boolean send(String result, Runnable failure) {
         if (result.isEmpty()) { cancel(); return false; }
+        if (!armed || ending || this != focused) return false;
+        finalFailure = failure;
         return request(result, true);
     }
 
     void cancel() { request("", true); }
 
     private boolean request(String text, boolean terminal) {
-        if (!armed || ending || this != focused || expired()) return false;
+        if (!armed || ending || this != focused) return false;
         ending = terminal;
+        if (expired()) return false;
         if (waiting != Wait.NONE) {
             queued = text; // Coalesce full snapshots, including a final revision or cancellation.
             return true;
@@ -96,7 +117,13 @@ final class EditorSession {
     }
 
     private boolean apply(String text) {
-        if (!live) return text.isEmpty() ? done() : commit(text);
+        if (!live) {
+            if (text.isEmpty()) return done();
+            // Only a rejected composing command with an unchanged, known caret
+            // permits a final insert. Never replace a selection or foreign composition.
+            if (start < 0 || start != end || compStart != -1 || compEnd != -1) return fail();
+            return commit(text);
+        }
         if (text.length() > Integer.MAX_VALUE - anchor) return fail();
         if (shown.equals(text) && (!ime || !ending || shown.isEmpty())) {
             return !ending || done();
@@ -141,20 +168,22 @@ final class EditorSession {
     private boolean done() { release(); return true; }
 
     private boolean commit(String text) {
+        Runnable failure = finalFailure;
         release();
-        // Never reuse the old position for a second preview before the commit is reported.
+        // Do not infer the next caret from an unacknowledged command.
         start = end = -1;
-        reported = false;
         try {
-            if (!live && (compStart != -1 || compEnd != -1) && !writer.finishOtherComposition()) return false;
-            return writer.submit(text);
-        } catch (RuntimeException unavailable) { return false; }
+            if (writer.submit(text)) return true;
+        } catch (RuntimeException unavailable) { /* Never retry a possibly applied edit. */ }
+        if (failure != null && focused == this) failure.run();
+        return false;
     }
 
     private boolean fail() {
+        Runnable failure = finalFailure;
         start = end = -1;
-        reported = false;
         abort();
+        if (failure != null && focused == this) failure.run();
         return false;
     }
 
@@ -175,6 +204,15 @@ final class EditorSession {
 
     void selection(int oldStart, int oldEnd, int nextStart, int nextEnd, int composingStart, int composingEnd) {
         if (focused != this || expired()) return;
+        // A missing initial position may arrive after recording starts but before any edit.
+        if (armed && awaitingInitial && !ending && !live && start == -1 && end == -1
+                && oldStart == -1 && oldEnd == -1 && nextStart >= 0 && nextStart == nextEnd
+                && compStart == -1 && compEnd == -1 && composingStart == -1 && composingEnd == -1) {
+            awaitingInitial = false;
+            start = end = anchor = nextStart;
+            live = true;
+            return;
+        }
         if (armed) {
             if (start == nextStart && end == nextEnd && compStart == composingStart && compEnd == composingEnd) return;
             // Some accessibility IME implementations pass oldSelEnd for both old offsets.
@@ -188,9 +226,9 @@ final class EditorSession {
                 return;
             }
         }
+        awaitingInitial = false;
         start = nextStart; end = nextEnd;
         compStart = composingStart; compEnd = composingEnd;
-        reported = true;
         Wait ack = waiting;
         waiting = Wait.NONE;
         String latest = queued;

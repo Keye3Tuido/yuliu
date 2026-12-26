@@ -19,6 +19,10 @@ class CaretInfo:
     reason: str = ""
     secure: bool = False
     control: str = ""
+    # UTF-16 offsets, never screen coordinates or the contents of the field.
+    selection: tuple[int, int] | None = None
+    # Some UIA providers can prove a single insertion point but not its offset.
+    collapsed: bool = False
 
     @property
     def anchor(self) -> tuple[int, int]:

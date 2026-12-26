@@ -58,7 +58,7 @@ def available(tag):
 
 
 def verify_draft(tag, sha, folder):
-    names = {"Yuliu-Windows-x64.exe", "Yuliu-macOS-arm64.zip", f"Yuliu-Android-{tag}-arm64.zip",
+    names = {"Yuliu-Windows-x64.exe", "Yuliu-macOS-arm64.zip", f"Yuliu-Android-{tag}-arm64.apk",
              "platform-versions.json", "SHA256SUMS.txt"}
     expected = {}
     for name in names:

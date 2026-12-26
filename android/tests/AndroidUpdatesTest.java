@@ -11,7 +11,7 @@ import org.json.JSONObject;
 public final class AndroidUpdatesTest {
     private static final String ROOT = "https://github.com/Keye3Tuido/yuliu/releases/";
     private static final String TAG = "batch-2026-12-26-01", INDEX = "platform-versions.json";
-    private static final String APK_ZIP = "Yuliu-Android-v0.4.0-arm64.zip";
+    private static final String APK = "Yuliu-Android-v0.4.0-arm64.apk";
     private static final String SHA = "a".repeat(64);
 
     private static JSONObject row(String platform, String arch, long code) throws JSONException {
@@ -19,7 +19,7 @@ public final class AndroidUpdatesTest {
     }
 
     private static JSONObject row(String platform, String arch, long code, String version) throws JSONException {
-        String name = "Yuliu-Android-v" + version + "-arm64.zip";
+        String name = "Yuliu-Android-v" + version + "-arm64.apk";
         return new JSONObject().put("platform", platform).put("arch", arch).put("version", version)
                 .put("versionCode", code).put("name", name).put("size", 999L).put("sha256", SHA)
                 .put("url", ROOT + "download/" + TAG + "/" + name).put("sourceCommit", "b".repeat(40));
@@ -44,7 +44,7 @@ public final class AndroidUpdatesTest {
 
     private static JSONObject release(byte[] index) throws Exception {
         return new JSONObject().put("tag_name", TAG).put("prerelease", false).put("draft", false).put("assets", new JSONArray()
-                .put(asset(APK_ZIP, 999, SHA)).put(asset(INDEX, index.length, checksum(index))));
+                .put(asset(APK, 999, SHA)).put(asset(INDEX, index.length, checksum(index))));
     }
 
     private static byte[] bytes(JSONObject obj) { return obj.toString().getBytes(StandardCharsets.UTF_8); }
@@ -72,7 +72,11 @@ public final class AndroidUpdatesTest {
         JSONObject all = catalog(windows, android, otherArch);
         AndroidUpdates.Result update = inspect(all, 3);
         check(update.state == AndroidUpdates.State.AVAILABLE && update.version.equals("0.4.0")
-                && update.releasePage.equals(ROOT + "tag/" + TAG));
+                && update.downloadUrl.equals(ROOT + "download/" + TAG + "/" + APK));
+        check(inspectPackage("Yuliu-Android-v0.4.0-arm64.zip").downloadUrl.equals(ROOT + "tag/" + TAG));
+        rejects(() -> inspectPackage("Yuliu-Android-v0.4.1-arm64.apk"));
+        rejects(() -> inspectPackage("Yuliu-Android-v0.4.0-arm64.apk.exe"));
+        rejects(() -> inspectPackage("../" + APK));
         check(inspect(all, 4).state == AndroidUpdates.State.UP_TO_DATE);
         check(inspect(all, 5).state == AndroidUpdates.State.UP_TO_DATE);
         check(inspect(catalog(windows, otherArch), 3).state == AndroidUpdates.State.NO_CATALOG);
@@ -90,7 +94,11 @@ public final class AndroidUpdatesTest {
         rejects(() -> inspect(catalog(android).put("schema", "1"), 3));
         rejects(() -> inspect(catalog(android, android), 3));
         rejects(() -> inspect(catalog(row("android", "arm64-v8a", 4).put("versionCode", "4")), 3));
-        rejects(() -> inspect(catalog(row("android", "arm64-v8a", 4).put("url", "https://untrusted.test/android.zip")), 3));
+        rejects(() -> inspect(catalog(row("android", "arm64-v8a", 4).put("url", "https://untrusted.test/android.apk")), 3));
+        byte[] valid = bytes(all);
+        JSONObject external = release(valid);
+        external.getJSONArray("assets").getJSONObject(0).put("browser_download_url", "https://untrusted.test/" + APK);
+        rejects(() -> AndroidUpdates.inspect(external, valid, 3));
         rejects(() -> inspect(catalog(row("android", "arm64-v8a", 4).put("size", 998)), 3));
         rejects(() -> inspect(catalog(row("android", "arm64-v8a", 4).put("sha256", "0".repeat(64))), 3));
         String macName = "Yuliu-macOS-arm64.zip";
@@ -117,6 +125,15 @@ public final class AndroidUpdatesTest {
         check(!AndroidUpdates.trustedAssetRedirect("https://release-assets.githubusercontent.com:8080/part"));
         check(!AndroidUpdates.trustedAssetRedirect("/other"));
         System.out.println("PASS: Android update versionCode, trusted metadata and negative cases");
+    }
+
+    private static AndroidUpdates.Result inspectPackage(String name) throws Exception {
+        JSONObject item = row("android", "arm64-v8a", 4).put("name", name)
+                .put("url", ROOT + "download/" + TAG + "/" + name);
+        byte[] data = bytes(catalog(item));
+        JSONObject metadata = release(data);
+        metadata.getJSONArray("assets").put(0, asset(name, 999, SHA));
+        return AndroidUpdates.inspect(metadata, data, 3);
     }
 
     private static AndroidUpdates.Result compareWithDivergentName(String version, long code, long installed) throws Exception {

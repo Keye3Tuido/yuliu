@@ -1,6 +1,5 @@
 package io.yuliu.mobile;
 
-import android.app.KeyguardManager;
 import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
@@ -17,7 +16,12 @@ final class Editors {
     static boolean writable(Context context, EditorInfo original, EditorInfo current) {
         return original == current && allowed(current) && DictationService.active != null
                 && DictationService.canRecord(context)
-                && !context.getSystemService(KeyguardManager.class).isKeyguardLocked();
+                && !DictationService.active.locked();
+    }
+
+    static boolean allowCopy(EditorInfo info) {
+        return allowed(info) && (info.imeOptions & EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) == 0
+                && (info.inputType & InputType.TYPE_MASK_CLASS) == InputType.TYPE_CLASS_TEXT;
     }
 
     static boolean allowed(EditorInfo info) {

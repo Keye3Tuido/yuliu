@@ -19,6 +19,7 @@ final class ModelFiles {
     final String kind;
     final boolean speech;
     final boolean bundled;
+    final boolean automatic;
     private volatile boolean cancelled;
     private volatile HttpURLConnection connection;
     final TransferProgress meter=new TransferProgress();
@@ -31,8 +32,35 @@ final class ModelFiles {
     private final byte[] buffer=new byte[131072];
     private File stage;
     ModelFiles(ModelLibrary l, String k) { this(l,k,false); }
-    ModelFiles(ModelLibrary l, String k, boolean bundled) {
+    ModelFiles(ModelLibrary l, String k, boolean bundled) { this(l,k,bundled,false); }
+    private ModelFiles(ModelLibrary l, String k, boolean bundled, boolean automatic) {
         lib=l; kind=k; speech=k.equals(ModelLibrary.ASR); this.bundled=bundled;
+        this.automatic=automatic;
+    }
+    static boolean prepareOnce(ModelLibrary lib) {
+        if (lib.prepared()) return false;
+        return begin(new ModelFiles(lib,ModelLibrary.FIX,true,true),"Qwen","",null,true);
+    }
+    private void prepareBundled() throws Exception {
+        check();
+        meter.update(0,0,"准备 X-ASR");
+        Recognizer.unpack(lib.app.getAssets(),lib.dir(ModelLibrary.ASR,ModelLibrary.DEFAULT),"",
+                "encoder.int8.onnx","decoder.onnx","joiner.int8.onnx","tokens.txt");
+        check();
+        meter.update(0,0,"准备 SenseVoiceSmall");
+        Recognizer.unpack(lib.app.getAssets(),lib.dir(ModelLibrary.ASR,ModelLibrary.SENSE),
+                "sensevoice/","model.int8.onnx","tokens.txt");
+        check();
+        if (lib.prepareCorrection()) {
+            meter.update(0,0,"准备 Qwen");
+            File model=lib.file(kind,ModelLibrary.DEFAULT,0);
+            if (!lib.ready(kind,ModelLibrary.DEFAULT) || !Recognizer.valid(model,
+                    lib.parts(kind).getJSONObject(0).getString("sha256"),buffer)) {
+                install("Qwen","",null,true);
+            }
+        }
+        check();
+        lib.markPrepared();
     }
     static void notifyUi() {
         new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> { if (refresh!=null) refresh.run(); });
@@ -51,6 +79,7 @@ final class ModelFiles {
     private void check() throws IOException { if (cancelled) throw new IOException("已取消"); }
     synchronized static boolean begin(ModelFiles job, String name, String url, Uri local, boolean official) {
         if (running!=null || DictationService.active!=null || DictationService.starting) return false;
+        if (job.automatic && job.lib.prepared()) return false;
         job.importing=local!=null;
         job.officialDownload=official && local==null;
         if (job.officialDownload) {
@@ -61,6 +90,11 @@ final class ModelFiles {
         progress=""; running=job; notifyUi();
         IO.execute(() -> {
             try {
+                if (job.automatic) {
+                    job.prepareBundled();
+                    progress="内置模型已准备，原设置不变";
+                    return;
+                }
                 job.install(name,url,local,official);
                 if (job.speech) new android.os.Handler(android.os.Looper.getMainLooper()).post(()->DictationService.modelFailed=false);
                 progress=(job.speech && official ? "已校验，识别模式不变 · " : "已校验并启用 · ")+name;
@@ -128,12 +162,15 @@ final class ModelFiles {
             }
             check();
             if (saved.size()!=lib.parts(kind).length()) throw new Problem("识别包缺少词表或识别组件");
-            report(count,"试运行模型");
-            if (speech) {
-                try (Recognizer engine=new Recognizer(stage)) { engine.reset(); }
-            } else {
-                try (LocalCorrection model=new LocalCorrection(new File(stage,partName(0)),false)) {
-                    if (model.infer("你好。","").isEmpty()) throw new Problem("修正模型试运行失败，请检查模型和内存");
+            // First launch verifies pinned files without loading a disabled correction engine.
+            if (!automatic) {
+                report(count,"试运行模型");
+                if (speech) {
+                    try (Recognizer engine=new Recognizer(stage)) { engine.reset(); }
+                } else {
+                    try (LocalCorrection model=new LocalCorrection(new File(stage,partName(0)),false)) {
+                        if (model.infer("你好。","").isEmpty()) throw new Problem("修正模型试运行失败，请检查模型和内存");
+                    }
                 }
             }
             check();
@@ -150,7 +187,7 @@ final class ModelFiles {
             } else if (!stage.renameTo(destination)) throw new Problem("无法保存模型");
             if (!official) lib.save(id, new JSONObject().put("kind",kind).put("name",name).put("origin",local==null?"下载":"本地导入")
                     .put("hashes",new JSONObject(hashes)).put("bytes",count));
-            if (!speech || !official) lib.select(kind,id);
+            if (!automatic && (!speech || !official)) lib.select(kind,id);
             return id;
         } finally { disconnect(); clean(stage); }
     }

@@ -22,7 +22,7 @@ public final class VoiceKeyboard extends InputMethodService {
             }
             @Override public boolean compose(String text) { return current() && input.setComposingText(text, 1); }
             @Override public boolean submit(String text) { return current() && input.commitText(text, 1); }
-            @Override public boolean finishOtherComposition() { return current() && input.finishComposingText(); }
+            @Override public boolean allowCopy() { return current() && Editors.allowCopy(info); }
         }, Editors::lost, info.initialSelStart, info.initialSelEnd, true);
         DictationService.editorChanged();
     }

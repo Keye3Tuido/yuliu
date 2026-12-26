@@ -11,6 +11,24 @@ public final class DirectInput extends AccessibilityService {
     static boolean connected;
     private EditorSession session;
 
+    static HomeState.Input status(android.content.Context app) {
+        if (connected) return HomeState.Input.CONNECTED;
+        // Compare only this component, in either Android flattened form. Never retain the list.
+        android.content.ComponentName self=new android.content.ComponentName(app,DirectInput.class);
+        try {
+            String enabled=android.provider.Settings.Secure.getString(app.getContentResolver(),
+                    android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+            if (enabled!=null) {
+                String list=":"+enabled+":";
+                if (list.contains(":"+self.flattenToString()+":") || list.contains(":"+self.flattenToShortString()+":"))
+                    return HomeState.Input.WAITING;
+            }
+            return HomeState.Input.DISABLED;
+        } catch (SecurityException restricted) {
+            return HomeState.Input.UNKNOWN;
+        }
+    }
+
     @Override protected void onServiceConnected() {
         super.onServiceConnected();
         connected = getInputMethod() != null;
@@ -21,6 +39,8 @@ public final class DirectInput extends AccessibilityService {
         return new InputMethod(this) {
             @Override public void onStartInput(EditorInfo info, boolean restarting) {
                 super.onStartInput(info, restarting);
+                // Some phones finish creating the input method after service binding.
+                if (!connected) { connected = true; DictationService.update(); }
                 if (!Editors.allowed(info) || getCurrentInputConnection() == null) {
                     session = EditorSession.start(null, Editors::lost);
                 } else session = EditorSession.start(new Editors.LiveWriter() {
@@ -29,6 +49,7 @@ public final class DirectInput extends AccessibilityService {
                         return getCurrentInputStarted() && Editors.writable(DirectInput.this, info, getCurrentInputEditorInfo())
                                 ? getCurrentInputConnection() : null;
                     }
+                    @Override public boolean allowCopy() { return current() != null && Editors.allowCopy(info); }
                     @Override public boolean submit(String text) {
                         AccessibilityInputConnection input = current();
                         if (input == null) return false;

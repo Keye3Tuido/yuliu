@@ -58,7 +58,7 @@ class FakeInput:
 
     def __init__(self):
         self.text = ""
-        self.info = CaretInfo(True, 200, 200, 24, "offline-e2e:token", control="FakeEdit")
+        self.info = CaretInfo(True, 200, 200, 24, "offline-e2e:token", control="FakeEdit", selection=(0, 0))
         self.type_calls = 0
         self.delete_calls = 0
 
@@ -69,7 +69,8 @@ class FakeInput:
         return
 
     def get_caret(self):
-        return self.info
+        offset = len(self.text.encode("utf-16-le")) // 2
+        return CaretInfo(True, 200, 200, 24, self.info.token, control=self.info.control, selection=(offset, offset))
 
     def still_same(self, _info):
         return True

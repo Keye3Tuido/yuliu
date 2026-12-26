@@ -31,6 +31,7 @@ public final class MainActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         library=new ModelLibrary(this);
+        ModelFiles.prepareOnce(library);
         if (state != null) section = state.getInt("page");
         wide = getResources().getConfiguration().screenWidthDp >= 800;
         display();
@@ -111,7 +112,7 @@ public final class MainActivity extends Activity {
         badge.setPadding(dp(this, 12), dp(this, 4), dp(this, 12), dp(this, 4));
         badge.setBackground(fill(this, PANEL2, 12, BORDER2)); add(header, badge, 6, false);
         bindings.add(() -> badge.setText(ModelFiles.running!=null || DictationService.starting || live() && !loaded()
-                ? "准备中" : !live() ? "未开启" : !connected() ? "输入未连接" : "已开启"));
+                ? "准备中" : !live() ? "未开启" : inputState!=HomeState.Input.CONNECTED ? "输入未连接" : "已开启"));
         if (section == 0) home(page);
         else if (section == 1) models(page);
         else preferences(page);
@@ -139,34 +140,38 @@ public final class MainActivity extends Activity {
         TextView input = action(this, "", v -> setup()); add(access, input, 10, false);
         LinearLayout current = panel(lower, false, wide, wide ? 12 : 14);
         text(current, "此刻的状态", 16, TEXT, true, 0);
-        TextView mic = state(current, "麦克风"), engine = state(current, "语音识别"), link = state(current, "直接输入");
+        TextView mic = state(current, "麦克风"), engine = state(current, "语音识别"), link = state(current, Build.VERSION.SDK_INT>=33 ? "直接输入" : "语音输入法");
         TextView correction=state(current,"智能修正"), traffic=state(current,"网络");
         TextView foot = text(page, "", 14, MUTED, false, 16);
         TextView reason = text(access,"",14,ACCENT,true,8);
         reason.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         bindings.add(() -> {
             boolean overlay = Settings.canDrawOverlays(this), audio = allowed(Manifest.permission.RECORD_AUDIO);
-            boolean direct = connected();
-            HomeState state=HomeState.resolve(ModelFiles.running!=null,DictationService.starting,direct,overlay,audio,
+            boolean direct=inputState==HomeState.Input.CONNECTED;
+            ModelFiles transfer=ModelFiles.running;
+            boolean preparing=transfer!=null && transfer.automatic;
+            HomeState state=HomeState.resolve(transfer!=null,DictationService.starting,inputState,overlay,audio,backgroundReady(),
                     library.ready(ModelLibrary.ASR,library.selected(ModelLibrary.ASR)),DictationService.modelFailed,
                     live() ? DictationService.active.homeState() : null);
-            String message=state==HomeState.LOADING ? DictationService.status : state.help;
+            String message=preparing ? "正在离线解压内置模型，请等待底部任务完成或取消后重试。"
+                    : state==HomeState.LOADING ? DictationService.status : state.help;
             title.setText(state.title); help.setText(message);
             keys.setVisibility(state==HomeState.READY ? View.VISIBLE : View.GONE);
             boolean waiting=state==HomeState.TRANSFER || state==HomeState.STARTING;
-            start.setEnabled(!waiting); start.setAlpha(waiting ? 0.6f : 1f);
+            start.setEnabled(!waiting || preparing); start.setAlpha(waiting ? 0.6f : 1f);
             start.setText(live() && state!=HomeState.LOADING ? "关闭待命" : state.action);
             boolean explain=waiting || state==HomeState.LOADING || state==HomeState.MISSING || state==HomeState.FAILED;
             reason.setVisibility(explain ? View.VISIBLE : View.GONE);
             reason.setText(message);
-            input.setVisibility(direct ? View.GONE : View.VISIBLE);
-            input.setText("管理直接输入");
+            input.setVisibility(!direct && live() ? View.VISIBLE : View.GONE);
+            input.setText(Build.VERSION.SDK_INT>=33 ? "查看直接输入" : "管理输入法");
             mic.setText(!audio ? "未授权" : live() && DictationService.active.listening() ? "正在听写" : "关闭");
             String detail=loaded() ? "已加载" : state==HomeState.MISSING ? "缺少文件" : state==HomeState.FAILED ? "加载失败"
                     : state==HomeState.LOADING ? "加载中" : "未加载";
             engine.setText(library.title(ModelLibrary.ASR)+" · "+detail);
             correction.setText(library.title(ModelLibrary.FIX)); traffic.setText(library.traffic());
-            link.setText(direct ? "已启用" : "未启用");
+            link.setText(direct ? "已连接" : inputState==HomeState.Input.WAITING ? "已开启，等待连接"
+                    : inputState==HomeState.Input.UNKNOWN ? "未连接" : inputState==HomeState.Input.LEGACY ? "未选用" : "未开启");
             foot.setVisibility(live() && loaded() ? View.VISIBLE : View.GONE);
             foot.setText(DictationService.status);
         });
@@ -222,9 +227,10 @@ public final class MainActivity extends Activity {
             }
             int percent=task.meter.percent();
             title.setTextColor(ACCENT);
-            title.setText((task.speech ? "语音识别" : "智能修正")+" · "+task.meter.phase()
-                    +(percent<0 ? "…" : "  "+percent+"%"));
-            detail.setText(task.meter.detail(System.nanoTime()/1_000_000));
+            String group=task.automatic ? "首次离线准备" : task.speech ? "语音识别" : "智能修正";
+            title.setText(group+" · "+task.meter.phase()+(percent<0 ? "…" : "  "+percent+"%"));
+            detail.setText(task.automatic && percent<0 && !task.cancelling() ? "读取安装包并校验文件，无需联网"
+                    : task.meter.detail(System.nanoTime()/1_000_000));
             bar.setIndeterminate(percent<0);
             if (percent>=0) bar.setProgress(percent);
         });
@@ -242,7 +248,7 @@ public final class MainActivity extends Activity {
         add(row,button,0,true);
         transferBindings.add(()->{
             ModelFiles task=ModelFiles.running;
-            boolean own=task!=null && task.officialDownload && task.kind.equals(kind);
+            boolean own=task!=null && !task.automatic && task.officialDownload && task.kind.equals(kind);
             button.setEnabled(task==null);
             button.setAlpha(task==null || own ? 1f : 0.5f);
             button.setTextColor(own ? ACCENT : TEXT);
@@ -481,23 +487,52 @@ public final class MainActivity extends Activity {
     private void preferences(LinearLayout page) {
         text(page, "麦克风、悬浮窗、输入权限与应用更新。", 13, MUTED, false, 5);
         LinearLayout input = panel(page, false, false, 16);
-        text(input, "直接输入", 18, TEXT, true, 0);
         if (Build.VERSION.SDK_INT >= 33) {
-            text(input, "保留原键盘：在系统无障碍设置中启用「语流 · 直接输入」。该服务只提交本段文字，不读取窗口内容。", 14, MUTED, false, 10);
-            add(input, action(this, "打开无障碍设置", v -> directSettings()), 10, false);
+            text(input, "无障碍直接输入（必需）", 18, TEXT, true, 0);
+            TextView details=text(input, "", 14, MUTED, false, 10);
+            TextView manage=action(this, "打开无障碍设置", v -> directSettings());
+            add(input,manage,10,false);
+            bindings.add(()->{
+                boolean waiting=inputState==HomeState.Input.WAITING;
+                boolean ready=inputState==HomeState.Input.CONNECTED;
+                details.setText(ready ? "已连接，可继续使用当前键盘。" : waiting ? HomeState.BINDING.help
+                        : inputState==HomeState.Input.UNKNOWN ? HomeState.CHECK_INPUT.help : HomeState.INPUT.help);
+                manage.setVisibility(ready ? View.GONE : View.VISIBLE);
+                manage.setText(waiting ? "查看系统连接状态" : "打开无障碍设置");
+            });
+        } else {
+            text(input, "语音输入法", 18, TEXT, true, 0);
+            text(input, HomeState.KEYBOARD.help, 14, MUTED, false, 10);
+            add(input, action(this, "管理输入法", v -> system(Settings.ACTION_INPUT_METHOD_SETTINGS)), 10, false);
+            add(input, action(this, "选择输入法", v -> getSystemService(InputMethodManager.class).showInputMethodPicker()), 8, false);
         }
-        text(input, (Build.VERSION.SDK_INT >= 33 ? "也可" : "请") + "在系统键盘设置启用「语流 · 语音输入法」，在输入框中切换到它。", 14, MUTED, false, 10);
-        add(input, action(this, "管理输入法", v -> system(Settings.ACTION_INPUT_METHOD_SETTINGS)), 10, false);
-        add(input, action(this, "选择输入法", v -> getSystemService(InputMethodManager.class).showInputMethodPicker()), 8, false);
         LinearLayout perm = panel(page, false, false, 14);
         text(perm, "听写权限", 18, TEXT, true, 0);
         permission(perm, "悬浮窗", () -> Settings.canDrawOverlays(this), v -> openSettings(Settings.ACTION_MANAGE_OVERLAY_PERMISSION));
         permission(perm, "麦克风", () -> allowed(Manifest.permission.RECORD_AUDIO), v -> ask(Manifest.permission.RECORD_AUDIO, 31));
         if (Build.VERSION.SDK_INT >= 33) permission(perm, "通知（可选）",
                 () -> allowed(Manifest.permission.POST_NOTIFICATIONS), v -> ask(Manifest.permission.POST_NOTIFICATIONS, 32));
+        LinearLayout battery=panel(page,false,false,14);
+        text(battery,"后台启动（必需）",18,TEXT,true,0);
+        text(battery,HomeState.BACKGROUND.help,14,MUTED,false,10);
+        TextView checked=text(battery,"",14,ACCENT,true,8);
+        add(battery,action(this,"打开语流应用详情",v->openSettings(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)),10,false);
+        add(battery,action(this,"查看电池设置",v->batterySettings()),8,false);
+        TextView confirm=action(this,"我已检查并允许后台运行",v->{
+            if (restricted()) { hint("系统仍限制后台运行，请先解除限制"); return; }
+            getPreferences(0).edit().putBoolean("backgroundChecked",true).apply();
+            sync();
+        });
+        add(battery,confirm,8,false);
+        bindings.add(()->{
+            boolean ready=backgroundReady();
+            checked.setText(ready ? "已由你确认 · 系统仍可能回收服务" : restricted()
+                    ? "系统限制了后台运行，请先解除限制" : "需手动确认 · 放宽限制可能增加耗电");
+            confirm.setVisibility(ready ? View.GONE : View.VISIBLE);
+        });
         LinearLayout update = panel(page, false, false, 14);
         text(update, "软件更新", 18, TEXT, true, 0);
-        text(update, "点击后仅从 GitHub 检查 Android 正式版，不自动下载或安装。", 14, MUTED, false, 10);
+        text(update, "从 GitHub 检查 Android 正式版。确认后下载 APK，需手动安装。", 14, MUTED, false, 10);
         TextView check = action(this, "", v -> checkAndroidUpdate());
         add(update, check, 10, false);
         bindings.add(() -> {
@@ -530,10 +565,12 @@ public final class MainActivity extends Activity {
         if (result == null) { hint("无法检查 Android 更新，请稍后重试。"); return; }
         if (result.state == AndroidUpdates.State.NO_CATALOG) { hint("当前发布未提供 Android 更新信息。"); return; }
         if (result.state == AndroidUpdates.State.UP_TO_DATE) { hint("当前 Android 版本无需更新。"); return; }
+        boolean apk=result.downloadUrl.endsWith(".apk");
         new AlertDialog.Builder(this).setTitle("发现 Android 新版 " + result.version)
-                .setMessage("前往 GitHub 正式发布页，可查看说明并手动下载安装。")
-                .setPositiveButton("打开发布页", (dialog, which) -> {
-                    Intent browser = new Intent(Intent.ACTION_VIEW, Uri.parse(result.releasePage));
+                .setMessage(apk ? "从 GitHub 下载正式签名 APK，下载完成后打开文件覆盖安装。"
+                        : "此版本提供 ZIP，请前往 GitHub 发布页下载，解压后安装 APK。")
+                .setPositiveButton(apk ? "下载更新" : "打开发布页", (dialog, which) -> {
+                    Intent browser = new Intent(Intent.ACTION_VIEW, Uri.parse(result.downloadUrl));
                     browser.addCategory(Intent.CATEGORY_BROWSABLE);
                     try { startActivity(browser); }
                     catch (ActivityNotFoundException unavailable) { hint("没有可用的浏览器。"); }
@@ -547,30 +584,46 @@ public final class MainActivity extends Activity {
         bindings.add(() -> button.setText(enabled.getAsBoolean() ? "已允许" : "去开启"));
     }
 
-    private boolean connected() {
-        if (Build.VERSION.SDK_INT >= 33 && DirectInput.connected) return true;
+    private HomeState.Input inputState;
+    private HomeState.Input inputStatus() {
+        if (Build.VERSION.SDK_INT >= 33) return DirectInput.status(this);
         String id = Settings.Secure.getString(getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD);
-        return new ComponentName(this, VoiceKeyboard.class).equals(id == null ? null : ComponentName.unflattenFromString(id));
+        return new ComponentName(this,VoiceKeyboard.class).equals(id==null ? null : ComponentName.unflattenFromString(id))
+                ? HomeState.Input.CONNECTED : HomeState.Input.LEGACY;
     }
 
     private void setup() { section = 2; display(); }
+    private boolean restricted() {
+        return getSystemService(android.app.ActivityManager.class).isBackgroundRestricted();
+    }
+    private boolean backgroundReady() {
+        return !restricted() && getPreferences(0).getBoolean("backgroundChecked",false);
+    }
+    private boolean openSystemPage(Intent intent) {
+        try { startActivity(intent); return true; }
+        catch (ActivityNotFoundException | SecurityException unavailable) { return false; }
+    }
     private void directSettings() {
-        new AlertDialog.Builder(this).setTitle("使用当前键盘直接输入")
-                .setMessage("开启后，语流可在你触发听写时向当前输入框写字。服务不读取屏幕或剪贴板。若不想授权，请改用语音输入法。")
-                .setPositiveButton("去系统设置", (d, w) -> system(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                .setNegativeButton("取消", null).show();
+        String service=new ComponentName(this,DirectInput.class).flattenToString();
+        Intent detail=new Intent("android.settings.ACCESSIBILITY_DETAILS_SETTINGS")
+                .putExtra(Intent.EXTRA_COMPONENT_NAME,service);
+        if (!openSystemPage(detail)) system(Settings.ACTION_ACCESSIBILITY_SETTINGS);
+    }
+    private void batterySettings() {
+        Intent power=new Intent("android.settings.VIEW_ADVANCED_POWER_USAGE_DETAIL",
+                Uri.fromParts("package",getPackageName(),null));
+        if (!openSystemPage(power)) openSettings(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
     }
     private void system(String action) {
-        try { startActivity(new Intent(action)); }
-        catch (ActivityNotFoundException e) { Toast.makeText(this, "请在系统设置中手动打开", Toast.LENGTH_SHORT).show(); }
+        if (!openSystemPage(new Intent(action))) hint("请在系统设置中手动打开");
     }
 
     private static boolean live(){return DictationService.active!=null;}
     private boolean allowed(String p){return checkSelfPermission(p)==PackageManager.PERMISSION_GRANTED;}
     private boolean loaded() { return live() && DictationService.active.isLoaded(); }
     private void openSettings(String action){
-        try{startActivity(new Intent(action,Uri.fromParts("package",getPackageName(),null)));}
-        catch(ActivityNotFoundException e){ Toast.makeText(this,"请在系统设置的应用权限中开启",Toast.LENGTH_LONG).show(); }
+        if (!openSystemPage(new Intent(action,Uri.fromParts("package",getPackageName(),null))))
+            hint("请在系统设置的应用权限中开启");
     }
     private void ask(String perm,int id){
         if (allowed(perm) || (getPreferences(0).getBoolean(perm,false)&&!shouldShowRequestPermissionRationale(perm)))
@@ -584,9 +637,12 @@ public final class MainActivity extends Activity {
         if (!library.ready(ModelLibrary.ASR,library.selected(ModelLibrary.ASR))) {
             section=1; display(); hint("识别模型未准备好，请切换内置模型后重试"); return;
         }
-        if (!connected()) { setup(); return; }
+        HomeState.Input connection=inputStatus();
+        if (connection==HomeState.Input.DISABLED) { directSettings(); return; }
+        if (connection!=HomeState.Input.CONNECTED) { setup(); return; }
         if (!Settings.canDrawOverlays(this)) {openSettings(Settings.ACTION_MANAGE_OVERLAY_PERMISSION);return;}
         if (!allowed(Manifest.permission.RECORD_AUDIO)) {ask(Manifest.permission.RECORD_AUDIO,31);return;}
+        if (!backgroundReady()) { setup(); hint("请检查并确认后台启动设置"); return; }
         try {
             DictationService.starting=true; sync();
             startForegroundService(new Intent(this,DictationService.class));
@@ -596,6 +652,7 @@ public final class MainActivity extends Activity {
     }
 
     private void sync() {
+        inputState=inputStatus();
         if (live() && !DictationService.canRecord(this)) stopService(new Intent(this, DictationService.class));
         for (Runnable binding : bindings) binding.run();
     }
@@ -604,7 +661,11 @@ public final class MainActivity extends Activity {
         super.onRequestPermissionsResult(code, p, grants); sync();
     }
     @Override protected void onStart() { super.onStart(); wasInstalling=true; ModelFiles.refresh=this::modelRefresh; DictationService.refresh = this::sync; modelRefresh(); }
-    @Override protected void onResume() { super.onResume(); sync(); }
+    @Override protected void onResume() {
+        super.onResume();
+        if (live()) DictationService.active.restoreStandby();
+        sync();
+    }
     @Override protected void onStop() {
         progressUi.removeCallbacks(tick); ModelFiles.refresh=null; DictationService.refresh=null; super.onStop();
     }
