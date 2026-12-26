@@ -198,7 +198,8 @@ jobs:
               'Yuliu-Windows-x64.exe', 'Yuliu-macOS-arm64.zip',
               f'Yuliu-Android-v{version}-arm64.zip', 'platform-versions.json', 'SHA256SUMS.txt',
           }
-          release = json.loads(subprocess.check_output(['gh', 'api', f'repos/{os.environ["GITHUB_REPOSITORY"]}/releases/tags/{tag}'], text=True))
+          releases = json.loads(subprocess.check_output(['gh', 'api', f'repos/{os.environ["GITHUB_REPOSITORY"]}/releases?per_page=100'], text=True))
+          release = next(r for r in releases if r['tag_name'] == tag)
           assert release['draft'] is True and release['tag_name'] == tag
           assets = {a['name']: a for a in release['assets']}
           assert set(assets) == expected, sorted(assets)
