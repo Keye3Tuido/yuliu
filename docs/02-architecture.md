@@ -242,7 +242,7 @@
 - **Windows 全局快捷键**：`HotkeyManager.start()` 在 win32 上先启动 `WindowsHotkeyListener`。它使用带消息队列的独立守护线程调用 `RegisterHotKey`；切换键注册为 `MOD_CONTROL/MOD_ALT/… | MOD_NOREPEAT`，由系统交付一次 `WM_HOTKEY`；长按键不带 `MOD_NOREPEAT`，重复消息用于 UIPI 下的按住心跳。消息线程用 `SetTimer` 周期检查松开，Timer 回调必须由 `DispatchMessageW` 派发，否则 `GetMessageW` 会取到消息却不调用回调。
 - **松开判定**：`HoldReleaseTracker` 在普通窗口轮询 `GetAsyncKeyState`，曾观察到键按下后，下一次读不到即结束长按；如果从未观察到按下（例如 UIPI 阻断了键状态），则以系统键盘重复延迟、重复周期和 `0.18 s` 余量作为判据。收到 pynput 的真实 key-up 时可以提前结束；释放后有 `0.06 s` 冷却，避免已经排队的重复 `WM_HOTKEY` 重新启动会话。
 - **回退与设置捕获**：原生注册失败（例如组合已被占用）会记录警告、发出错误提示并保留 pynput 监听；没有在真实桌面上验证该回退能否覆盖所有错误码。快捷键录入期间 `set_capture_mode(True)` 会停止系统注册并让 pynput 忽略按键，退出录入或保存新绑定后再注册，确保配置界面能收到用户按下的组合。
-- **停止后的继续纠错**：`FINALIZING` 阶段收到用户键鼠活动、焦点变化或写入失败时，不再调用 `_abort()`。`_writes_blocked` 会阻止继续向目标输入框注入（退格/文字），但定时器继续排空 ASR、最终修正继续推进，`_apply_desired()` 把修正后的文本通过 `preview_changed` 更新主窗口“上次听写”和复制内容；会话在最终修正完成或预算耗尽后正常回到 IDLE。聆听阶段的用户活动与焦点变化仍立即中止会话。
+- **停止后的继续纠错**：`FINALIZING` 阶段收到用户键鼠活动、焦点变化或写入失败时，不再调用 `_abort()`。`_writes_blocked` 会阻止继续向目标输入框注入（退格/文字），但定时器继续排空 ASR、最终修正继续推进，`_apply_desired()` 把修正后的文本通过 `preview_changed` 更新主窗口“上次听写”和复制内容；会话在最终修正完成或预算耗尽后正常回到 IDLE。聆听阶段的用户活动与焦点变化仍立即中止会话。该收尾分支不区分触发方式：`request_toggle()`（开启/关闭切换模式）与 `request_hold_stop()`（长按模式）都进入 `_request_stop()` 和同一段 `FINALIZING` 逻辑。
 - **已知边界**：以上解决的是全局快捷键检测/控制对普通权限低级钩子的依赖。Windows UIPI 仍禁止普通权限进程向以管理员运行的窗口注入 SendInput 文字；要在该窗口完成输入，目标程序应以普通权限运行，或让语流也以相同权限运行。真正的管理员窗口前台与物理按键组合尚未在本机自动化验证。
 
 ## 16. Windows 管理员权限检查（2026-12-26）

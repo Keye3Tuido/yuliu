@@ -34,8 +34,10 @@ def test_windows_registered_hotkey_is_reported_as_conflict():
     if not registered:
         pytest.skip("test hotkey already registered on this desktop")
     try:
-        message = find_hotkey_conflict("ctrl+alt+shift+f12", "f8")
+        # Isolate the registered toggle combination from any hold key that a
+        # concurrently running Yuliu instance (or another app) may hold.
+        message = find_hotkey_conflict("ctrl+alt+shift+f12", "f8", hold_enabled=False)
         assert message and "注册" in message
     finally:
         user32.UnregisterHotKey(None, hotkey_id)
-    assert find_hotkey_conflict("ctrl+alt+shift+f12", "f8") is None
+    assert find_hotkey_conflict("ctrl+alt+shift+f12", "f8", hold_enabled=False) is None

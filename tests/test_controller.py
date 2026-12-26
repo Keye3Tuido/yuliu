@@ -441,17 +441,21 @@ def test_translation_uses_snapshot_and_replaces_only_on_final(env, monkeypatch):
     assert corrector.calls[0].translation_target == "中文" and not corrector.calls[0].cleanup_prompt
 
 
-def test_local_correction_finishes_after_stop_when_user_activity_arrives(env):
+@pytest.mark.parametrize("activation", ["hold", "toggle"])
+def test_local_correction_finishes_after_stop_when_user_activity_arrives(env, activation):
     controller, inp, capture, asr, clock, notices, states, previews, rejected = env
     corrector = BlockingCorrector()
     controller.set_corrector(corrector, ready=True)
-    assert controller._try_start("hold")
+    assert controller._try_start(activation)
     gen = controller._generation
     controller._on_asr_update(gen, "我们在座项目汇报", False)
     clock.advance(0.2)
     controller._on_tick()
     assert controller._pending_future is not None
-    controller.request_hold_stop()
+    if activation == "hold":
+        controller.request_hold_stop()
+    else:
+        controller.request_toggle()
     assert controller.state == FINALIZING
     # The user starts typing again after releasing F8 while the local model is
     # still working. Its new text must be protected, but the model result must
@@ -475,6 +479,63 @@ def test_local_correction_finishes_after_stop_when_user_activity_arrives(env):
     assert "在做" in previews[-1]
     assert inp.text == "我们在座项目汇报接下来"
     assert any("继续完成本地修正" in message for message, _kind in notices)
+
+
+@pytest.mark.parametrize("native", [False, True])
+def test_toggle_hotkey_stop_keeps_local_correction_after_releasing_keys(env, native):
+    """Exercise the real toggle shortcut sequence, not just the controller method."""
+    controller, inp, capture, asr, clock, notices, states, previews, rejected = env
+    corrector = BlockingCorrector()
+    controller.set_corrector(corrector, ready=True)
+    hotkeys = controller._hotkeys
+    hotkeys._native_hotkeys_active = native
+
+    def press_toggle():
+        for token in ("ctrl", "alt", "space"):
+            hotkeys._handle_press(token)
+        if native:
+            # Windows RegisterHotKey delivers the combination independently of
+            # the pynput hook; the hook must not double-emit or abort.
+            hotkeys._on_native_toggle()
+
+    press_toggle()
+    assert controller.state == LISTENING
+    for token in ("space", "alt", "ctrl"):
+        hotkeys._handle_release(token)
+
+    gen = controller._generation
+    controller._on_asr_update(gen, "我们在座项目汇报", False)
+    clock.advance(0.2)
+    controller._on_tick()
+    assert controller._pending_future is not None
+
+    # Second press of the toggle shortcut ends listening. Releasing the
+    # shortcut keys must not discard the correction already in flight.
+    press_toggle()
+    assert controller.state == FINALIZING
+    for token in ("space", "alt", "ctrl"):
+        hotkeys._handle_release(token)
+    assert controller.state == FINALIZING
+    assert controller._generation == gen
+
+    inp.text += "x"  # the user immediately types in the field
+    hotkeys._handle_press("x")
+    hotkeys._handle_release("x")
+    assert controller._writes_blocked
+    controller._on_asr_update(gen, "我们在座项目汇报。", True)
+    corrector.release.set()
+    assert wait_until(lambda: controller._pending_future is not None and controller._pending_future.done())
+    for _ in range(4):
+        if controller.state == IDLE:
+            break
+        clock.advance(0.05)
+        controller._on_tick()
+        if controller.state == FINALIZING and controller._pending_future is not None:
+            assert wait_until(lambda: controller._pending_future.done())
+    assert controller.state == IDLE
+    assert "在做" in controller._transcript.display
+    assert "在做" in previews[-1]
+    assert inp.text == "我们在座项目汇报x"
 
 
 def test_focus_loss_after_stop_keeps_correcting_without_writing(env):

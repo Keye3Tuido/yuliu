@@ -239,3 +239,10 @@ PyInstaller 6.22.3 的 Windows onedir 构建成功（dist/Yuliu，约 193 MB）�
 - **真实检查**：当前测试会话的令牌为 High integrity，`WindowsInput.is_elevated()` 返回 `True`，与 `whoami /groups` 一致；`python -m yuliu --diagnose` 输出“Windows 运行权限: 管理员（已提权）”。未在标准权限的独立交互式会话中实机复核普通权限分支，该分支由 mock 的令牌检测结果覆盖。
 - **实现**：`WindowsInput.is_elevated()` 读取 `TokenElevation`；未提权时把建议作为常驻文字显示在首页与设置页，并在首次发现时显示警告通知；建议只影响提示，不阻止启动、不停止全局快捷键，也不覆盖现有权限失败状态。
 - **cleararch**：此前服务断开的原因是 Node 版 cleararch 0.5.1 缺少 Python MCP SDK 依赖（`cleararch mcp needs the MCP SDK`）。安装 `cleararch[mcp]==0.5.1` 后手动 stdio 握手成功，再通过 DSH 插件管理停用并启用该 server row 重连；`arch_context` / `arch_check` 在当前会话可用。
+
+## 17. 开启/关闭（toggle）模式停止后继续纠错（2026-12-26）
+
+- **覆盖范围**：确认 `request_toggle()` 与 `request_hold_stop()` 都进入同一个 `_request_stop()` → `FINALIZING` 路径；本地最终修正的继续、写入冻结和预览更新不依赖触发方式。此前用户活动场景的回归只显式启动 `hold`，本轮把它参数化到 `hold` 与 `toggle` 两种方式，并新增从实际 `HotkeyManager` 切换键按序按下/松开进入停止的测试（同时覆盖 pynput 回退和 Windows 原生热键激活路径）。
+- **全量 pytest**：**147 passed, 5 skipped**（约 29.6 秒，Windows，Qt offscreen）。
+- **测试隔离**：运行中的语流会占用 `F8`；`test_windows_registered_hotkey_is_reported_as_conflict` 只验证切换键注册占用，后续断言改用 `hold_enabled=False`，避免把另一个进程正常持有的长按键误判成测试失败。
+- **说明**：该轮没有修改 `controller.py` 的停止收尾实现；0.4.0 已包含共享的收尾路径，本轮补的是明确覆盖 toggle 模式的回归测试与文档。

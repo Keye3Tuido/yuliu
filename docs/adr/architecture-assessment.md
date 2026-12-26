@@ -4,7 +4,7 @@ Status: maintained by cleararch. Sections 1-3 are regenerated from the code on e
 
 ## 1. Context
 
-52 rules assessed: info 22, n/a 3, pass 21, review 5, warn 1.
+52 rules assessed: info 20, n/a 3, pass 21, review 5, warn 3.
 
 ## 2. Results
 
@@ -22,15 +22,15 @@ Status: maintained by cleararch. Sections 1-3 are regenerated from the code on e
 | DEP-10 | auto | pass | no framework base classes or annotations inside |
 | DEP-11 | semantic | review | judged per change; see section 4 |
 | CMP-01 | semantic | review | judged per change; see section 4 |
-| CMP-02 | measure | info | 6 of 128 frequently co-changing file pairs cross component boundaries |
+| CMP-02 | measure | info | 4 of 151 frequently co-changing file pairs cross component boundaries |
 | CMP-03 | measure | info | no interface has 8 or more methods |
 | CMP-04 | measure | info | release metadata: CHANGELOG.md, pyproject.toml |
-| CMP-05 | measure | info | 3 components; toward CCP (split by change) |
+| CMP-05 | measure | info | 6 components; toward CCP (split by change) |
 | CMP-06 | semantic | review | judged per change; see section 4 |
 | MET-01 | auto | pass | dependencies point at more stable components |
 | MET-02 | measure | info | stability and abstractness per component |
 | MET-03 | auto | pass | every component has D <= 0.3 |
-| MET-04 | measure | warn | D mean 0.56, variance 0.14 |
+| MET-04 | measure | warn | D mean 0.63, variance 0.10 |
 | MET-05 | auto | pass | no changing component in the zone of pain |
 | MET-06 | auto | pass | no component in the zone of uselessness |
 | MET-07 | measure | info | no saved release metrics yet (saved automatically at tagged commits) |
@@ -38,18 +38,18 @@ Status: maintained by cleararch. Sections 1-3 are regenerated from the code on e
 | CLS-02 | auto | pass | no type switches in inner layers |
 | CLS-03 | semantic | review | judged per change; see section 4 |
 | CLS-04 | measure | info | no module-level or static mutable state in inner layers |
-| STR-01 | measure | info | 0 of 3 component names are technical rather than business terms |
+| STR-01 | measure | info | 1 of 6 component names are technical rather than business terms |
 | STR-02 | auto | pass | 0 components declare a public entry; none is bypassed |
 | STR-03 | measure | info | no build targets found; boundaries are not enforced by the build |
 | STR-04 | auto | pass | every source file belongs to a component |
 | BND-01 | measure | info | view and driver files are thin |
 | BND-02 | semantic | review | judged per change; see section 4 |
 | BND-03 | auto | pass | no SQL text in inner layers (ORM libraries are checked by DEP-05) |
-| BND-04 | measure | info | main holds 0 types and 1 branches |
+| BND-04 | measure | warn | main holds 43 types and 896 branches |
 | BND-05 | measure | info | 0 partial boundaries (interface and its only implementations in one component) |
 | TST-01 | auto | pass | production code does not depend on tests |
-| TST-02 | measure | info | 0 test files exercise inner layers directly, 20 go through outer layers |
-| TST-03 | measure | info | 0 test references to component internals, 0 tests coupled to 8 or more production files |
+| TST-02 | measure | info | 0 test files exercise inner layers directly, 33 go through outer layers |
+| TST-03 | measure | warn | 0 test references to component internals, 2 tests coupled to 8 or more production files |
 | TST-04 | auto | pass | no test-support code inside production components |
 | TST-05 | measure | info | 0 inner components have no tests; 0 platform ties in inner layers |
 | EMB-01 | auto | n/a | no hardware or platform layer detected |
@@ -60,8 +60,8 @@ Status: maintained by cleararch. Sections 1-3 are regenerated from the code on e
 | DEC-02 | measure | info | external libraries per layer; inner layers use 0 |
 | DEC-03 | measure | info | change rate per component (boundaries belong between different rates) |
 | DEC-04 | measure | info | 0 interfaces are neither implemented nor used; 0 have one implementation; 2 are used but implemented structurally or not at all |
-| DEC-05 | measure | info | 1 deployable units found |
-| DEC-06 | measure | info | decoupling mode: source-level (one deployable) |
+| DEC-05 | measure | info | 3 deployable units found |
+| DEC-06 | measure | info | decoupling mode: deployment-level or service-level |
 
 ## 3. Metrics and features for decisions without a single answer
 
@@ -90,20 +90,18 @@ inner layers depend on abstractions or entities
 
 ### CMP-02
 
-6 of 128 frequently co-changing file pairs cross component boundaries
+4 of 151 frequently co-changing file pairs cross component boundaries
 
 ```json
 {
-  "co_changing_pairs": 128,
-  "pairs_across_components": 6,
-  "pairs_within_components": 122,
+  "co_changing_pairs": 151,
+  "pairs_across_components": 4,
+  "pairs_within_components": 147,
   "window_days": 90
 }
 ```
 - packaging/README.md + src/yuliu/__init__.py: 4 commits together (100%)
 - packaging/yuliu_macos.spec + src/yuliu/__init__.py: 4 commits together (100%)
-- packaging/README.md + src/yuliu/app.py: 3 commits together (50%)
-- packaging/README.md + src/yuliu/main_window.py: 3 commits together (50%)
 - packaging/yuliu_macos.spec + src/yuliu/app.py: 3 commits together (75%)
 - packaging/yuliu_macos.spec + src/yuliu/main_window.py: 3 commits together (75%)
 
@@ -136,14 +134,17 @@ release metadata: CHANGELOG.md, pyproject.toml
 
 ### CMP-05
 
-3 components; toward CCP (split by change)
+6 components; toward CCP (split by change)
 
 ```json
 {
-  "co_changes": 128,
-  "components": 3,
-  "cross_component_co_changes": 52,
+  "co_changes": 151,
+  "components": 6,
+  "cross_component_co_changes": 61,
   "files_per_component": {
+    "android": 13,
+    "android-app": 31,
+    "android-app-src-main-cpp": 2,
     "packaging": 1,
     "src-yuliu": 30,
     "src-yuliu-system": 5
@@ -159,8 +160,8 @@ stability and abstractness per component
 {
   "src-yuliu": {
     "A": 0.02,
-    "D": 0.18,
-    "I": 0.8,
+    "D": 0.313,
+    "I": 0.667,
     "layer": "frameworks"
   },
   "src-yuliu-system": {
@@ -174,13 +175,13 @@ stability and abstractness per component
 
 ### MET-04
 
-D mean 0.56, variance 0.14
+D mean 0.63, variance 0.10
 
 ```json
 {
-  "mean": 0.56,
+  "mean": 0.627,
   "outliers": [],
-  "variance": 0.145
+  "variance": 0.099
 }
 ```
 
@@ -200,17 +201,22 @@ no module-level or static mutable state in inner layers
 
 ### STR-01
 
-0 of 3 component names are technical rather than business terms
+1 of 6 component names are technical rather than business terms
 
 ```json
 {
   "component_names": [
+    "android",
+    "app",
+    "cpp",
     "packaging",
     "system",
     "yuliu"
   ],
-  "technical": [],
-  "technical_ratio": 0.0
+  "technical": [
+    "app"
+  ],
+  "technical_ratio": 0.17
 }
 ```
 
@@ -220,7 +226,7 @@ no module-level or static mutable state in inner layers
 
 ```json
 {
-  "components": 3,
+  "components": 6,
   "components_with_public_entry": []
 }
 ```
@@ -241,15 +247,16 @@ view and driver files are thin
 
 ### BND-04
 
-main holds 0 types and 1 branches
+main holds 43 types and 896 branches
 
 ```json
 {
-  "branches": 1,
-  "main_files": 1,
-  "types": 0
+  "branches": 896,
+  "main_files": 45,
+  "types": 43
 }
 ```
+- To decide: Is everything in main object creation, configuration and start-up? Move business logic inward.
 
 ### BND-05
 
@@ -257,27 +264,29 @@ main holds 0 types and 1 branches
 
 ### TST-02
 
-0 test files exercise inner layers directly, 20 go through outer layers
+0 test files exercise inner layers directly, 33 go through outer layers
 
 ```json
 {
-  "test_files": 20,
+  "test_files": 34,
   "test_only_inner_layers": 0,
-  "tests_through_outer_layers": 20
+  "tests_through_outer_layers": 33
 }
 ```
 - To decide: Do business-rule tests call use cases directly, without UI, database or framework?
 
 ### TST-03
 
-0 test references to component internals, 0 tests coupled to 8 or more production files
+0 test references to component internals, 2 tests coupled to 8 or more production files
 
 ```json
 {
-  "tests_coupled_to_many_files": 0,
+  "tests_coupled_to_many_files": 2,
   "tests_using_internals": 0
 }
 ```
+- android/tests/Smoke.java: depends on 8 production files
+- android/tests/ModelProbe.java: depends on 8 production files
 
 ### TST-05
 
@@ -316,6 +325,7 @@ external libraries per layer; inner layers use 0
     "builtins",
     "contextlib",
     "ctypes",
+    "dataclasses",
     "functools",
     "hashlib",
     "http",
@@ -360,17 +370,24 @@ external libraries per layer; inner layers use 0
   "frameworks": [
     "PySide6",
     "__future__",
+    "algorithm",
     "argparse",
+    "atomic",
     "builtins",
+    "chrono",
     "concurrent",
     "ctypes",
     "dataclasses",
     "difflib",
     "hashlib",
     "io",
+    "jni",
     "json",
+    "llama",
     "logging",
     "math",
+    "memory",
+    "mutex",
     "numpy",
     "os",
     "pathlib",
@@ -380,14 +397,26 @@ external libraries per layer; inner layers use 0
     "queue",
     "re",
     "secrets",
-    "sherpa_onnx",
-    "shlex",
+    "sherpa-onnx"
+  ],
+  "main": [
+    "android",
+    "com",
+    "hashlib",
+    "importlib",
+    "java",
+    "javax",
+    "json",
+    "org",
+    "os",
+    "pathlib",
+    "platform",
     "shutil",
-    "socket",
-    "sounddevice",
-    "stat",
     "subprocess",
-    "sys"
+    "sys",
+    "tarfile",
+    "tempfile",
+    "zipfile"
   ]
 }
 ```
@@ -399,9 +428,12 @@ change rate per component (boundaries belong between different rates)
 ```json
 {
   "commits_per_component": {
+    "android": 1,
+    "android-app": 1,
+    "android-app-src-main-cpp": 1,
     "packaging": 7,
-    "src-yuliu": 11,
-    "src-yuliu-system": 2
+    "src-yuliu": 12,
+    "src-yuliu-system": 3
   },
   "window_days": 90
 }
@@ -422,25 +454,27 @@ change rate per component (boundaries belong between different rates)
 
 ### DEC-05
 
-1 deployable units found
+3 deployable units found
 
 ```json
 {
   "deployable_units": [
-    "."
+    ".",
+    "android/app/src/main",
+    "android/tests"
   ]
 }
 ```
 
 ### DEC-06
 
-decoupling mode: source-level (one deployable)
+decoupling mode: deployment-level or service-level
 
 ```json
 {
   "build_targets": 0,
-  "components": 3,
-  "decoupling_mode": "source-level (one deployable)"
+  "components": 6,
+  "decoupling_mode": "deployment-level or service-level"
 }
 ```
 
@@ -456,3 +490,5 @@ decoupling mode: source-level (one deployable)
 - **CMP-01** (2026-12-26, lead-agent): 通过（v0.2 冲突检测/收尾修复复核） Reason: 仍是同一类使用者（单个桌面用户）的应用。新增的 hotkey_conflicts 只有纯规则与系统占用探测，asr.py 的 drain 与 controller 的 token 逻辑都属于现有识别/会话组件；main_window 新增的是同一设置表单的冲突提示，不是新行为者。app.py / main_window.py 变大已在 docs/06 作为 P3 可维护性改善列出，但不构成本轮架构阻塞。
 - **CMP-01** (2026-12-26, lead-agent): 通过（模型卡片双窗口复核） Reason: 仍是单个桌面用户的行为。model_cards 是纯数据/映射，model_windows 与 main_window 是同一用户界面的不同窗口视图，没有把多个行为者或访问策略混在一起。app.py 的卡操作方法只是把已有模型生命周期操作接到窗口事件；app 约 50 个方法、main_window 约 46 个方法，虽仍偏大，但已把模型配置 UI 分开。将下载任务/presenter 继续从 app 拆出已列入 docs/06 的 P3，不构成本轮阻塞。
 - **CMP-01** (2026-12-26, agent): 通过：本次 Windows 管理员权限检查与收尾纠错改动仍服务于同一类桌面用户，没有合并不同行为者的规则。 Reason: 平台令牌检查留在 system 适配层，权限建议由 app 的权限协调逻辑判定，main_window 只展示传入的文字；无新增跨层业务逻辑。app.py 与 main_window.py 规模偏大属既有维护性事项（docs/06 已列为 P3），本次未新增并行职责，不构成本轮阻塞。
+- **CMP-01** (2026-12-26, agent): Android 模块各有一类使用者：悬浮窗及页面只服务听写者，服务编排自身状态，Press 管手势，Utterance 管收音，Recognizer/JNI 只管模型。构建脚本只服务构建维护者，独立测试包只服务验证者。主包未混入测试代码、设备控制或桌面流程。 Reason: 检查本次新增 Android 模块，输入手势、UI、采集、推理、构建与试验职责分离。
+- **CMP-01** (2026-12-26, agent): 已核对新主线的安卓工作：测试脚本只为验证人员检查离线包、手势及同签名条件，使用说明面向安装和构建人员；不在正式应用中加入测试逻辑，不改变桌面行为。
