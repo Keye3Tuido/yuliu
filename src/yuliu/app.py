@@ -19,6 +19,8 @@ from .audio import list_input_devices
 from .autostart import AutostartError, get_autostart_manager
 from .config import AppConfig, ConfigStore
 from .controller import DictationController
+from .update_install import confirm_start, consume_repair_choice
+from .update_ui import KEY as UPDATE_KEY, UpdateManager
 from .correction import LocalChatCorrector, check_llm_health
 from .hotkeys import HotkeyManager
 from .local_llm import (
@@ -141,6 +143,7 @@ class YuliuApp(QObject):
         self._quitting = False
         self._tray_hint_shown = False
         self._perm_polls = 0
+        self._renew_sent = False
         self._perm_timer = QTimer(self)
         self._perm_timer.setInterval(1100)
         self._perm_timer.timeout.connect(self._poll_permissions)
@@ -154,6 +157,7 @@ class YuliuApp(QObject):
         self.tasks = TaskRunner(self)
         self.tray: QSystemTrayIcon | None = None
 
+        self.updater = UpdateManager(self)
         self._connect_signals()
         self._setup_tray()
         self._bootstrap()
@@ -165,6 +169,7 @@ class YuliuApp(QObject):
         self.window.llm_action_requested.connect(self._on_llm_action)
         self.window.settings_saved.connect(self._on_settings_saved)
         self.window.permissions_requested.connect(self._on_permissions_requested)
+        self.window.renew_permissions_requested.connect(self._on_renew_permissions)
         self.window.permissions_rechecked.connect(self._on_permissions_check)
         if sys.platform == "darwin":
             self.qt_app.applicationStateChanged.connect(self._on_app_state_changed)
@@ -203,6 +208,8 @@ class YuliuApp(QObject):
         open_action.triggered.connect(lambda: self.show_window())
         settings_action = menu.addAction("设置")
         settings_action.triggered.connect(lambda: self.show_window(2))
+        update_action = menu.addAction("软件更新…")
+        update_action.triggered.connect(lambda: self.show_window(2))
         menu.addSeparator()
         quit_action = menu.addAction("退出语流")
         quit_action.triggered.connect(self.quit_app)
@@ -288,6 +295,7 @@ class YuliuApp(QObject):
         self._cleanup_resources()
 
     def _cleanup_resources(self) -> None:
+        self.updater.close()
         try:
             self.controller.shutdown()
         except Exception:
@@ -346,6 +354,8 @@ class YuliuApp(QObject):
         if not self._can_request_permissions:
             self._perm_timer.stop()
         self.window.set_permission_status(ok, message, can_request=self._can_request_permissions)
+        if sys.platform == "darwin":
+            self.window.set_renew_visible(self._can_request_permissions and self._renew_sent is not True)
         return ok
 
     def _on_app_state_changed(self, state) -> None:
@@ -360,6 +370,24 @@ class YuliuApp(QObject):
             self.window.show_notice("检查未通过，请查看设置页的权限说明。", "warn")
 
     def _on_permissions_requested(self) -> None:
+        YuliuApp._request_access(self, renew=False)
+
+    def _after_update(self, token: str) -> None:
+        if not confirm_start(token) or sys.platform != "darwin":
+            return
+        repair = consume_repair_choice(token)
+        if self._refresh_permissions() or not self._can_request_permissions:
+            return
+        self.show_window(2)
+        if repair:
+            self._on_renew_permissions()
+        else:
+            self.window.show_notice("更新完成。若辅助功能开着却不可用，请点“修复旧授权”。", "warn")
+
+    def _on_renew_permissions(self) -> None:
+        YuliuApp._request_access(self, renew=True)
+
+    def _request_access(self, *, renew: bool) -> None:
         if YuliuApp._is_mac_source_run():
             self.window.show_notice("请退出源码进程，双击 Yuliu.command 启动独立的语流应用后再授权。请勿授权终端。", "warn")
             return
@@ -368,10 +396,28 @@ class YuliuApp(QObject):
             return
         if not self._can_request_permissions:
             return
+        if renew and (sys.platform != "darwin" or getattr(self, "_renew_sent", False) is True):
+            return
+        if not renew and sys.platform == "darwin" and self._perm_timer.isActive():
+            self.window.show_notice("正在等待系统授权，请确认系统提示或点击“重新检查”。", "info")
+            return
         try:
-            self._input.prompt_permissions()
+            if renew:
+                self._renew_sent = True
+                self.window.set_renew_visible(False)
+                self._input.renew_accessibility()
+            else:
+                self._input.prompt_permissions()
         except Exception:
-            self.window.show_notice("系统授权请求失败。请手动在辅助功能中添加当前的语流应用。", "warn")
+            # If macOS rejects the per-app reset, still request access through the public AX API.
+            if renew:
+                try:
+                    self._input.prompt_permissions()
+                except Exception:
+                    pass
+            self.window.show_notice("系统未完成授权请求。请在“系统设置 → 隐私与安全性 → 辅助功能”确认语流，返回后自动检查。", "warn")
+            self._perm_polls = 0
+            self._perm_timer.start()
             return
         self.window.show_notice("请在 macOS 提示中自行选择。若没有弹窗，请手动进入系统设置 → 隐私与安全性 → 辅助功能。", "info")
         self._perm_polls = 0
@@ -496,6 +542,9 @@ class YuliuApp(QObject):
 
     @Slot(str, int, int)
     def _on_task_progress(self, key: str, done: int, total: int) -> None:
+        if key == UPDATE_KEY:
+            self.window.set_update_progress(done, total)
+            return
         if key == "install_asr":
             self.window.set_asr_progress(done, total)
         elif key.startswith("install_llm:"):
@@ -511,6 +560,9 @@ class YuliuApp(QObject):
 
     @Slot(str, bool, object)
     def _on_task_done(self, key: str, ok: bool, payload: object) -> None:
+        if key == UPDATE_KEY:
+            self.updater.finished(ok, payload)
+            return
         if self._quitting:
             return
         message = str(payload) if payload is not None else ""
@@ -904,6 +956,8 @@ class YuliuApp(QObject):
         self.config = cfg
         self.controller.update_config(cfg)
         self.window.mark_settings_saved(cfg)
+        if old.auto_update != cfg.auto_update:
+            self.updater.settings_changed(cfg.auto_update)
         self._apply_window_behavior()
         self._refresh_devices(notify=False)
         if autostart_error:
@@ -944,7 +998,7 @@ class YuliuApp(QObject):
                 self.tray.setToolTip("语流 · 待命")
 
 
-def run_gui(argv: list[str] | None = None, *, start_hidden: bool = False) -> int:
+def run_gui(argv: list[str] | None = None, *, start_hidden: bool = False, update_token: str = "") -> int:
     argv = list(sys.argv if argv is None else argv)
     if start_hidden:
         # Qt does not need our own launcher flag; keep its argument parsing clean.
@@ -965,4 +1019,6 @@ def run_gui(argv: list[str] | None = None, *, start_hidden: bool = False) -> int
         if start_hidden:
             logger.info("background_requested_without_tray_showing_window")
         bridge.window.show()
+    if update_token:
+        QTimer.singleShot(0, lambda: bridge._after_update(update_token))
     return int(app.exec())

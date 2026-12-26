@@ -64,7 +64,9 @@ class MainWindow(QMainWindow):
     llm_action_requested = Signal()
     settings_saved = Signal(object)
     permissions_requested = Signal()
+    renew_permissions_requested = Signal()
     permissions_rechecked = Signal()
+    update_requested = Signal()
     devices_refresh_requested = Signal()
     hidden_to_tray = Signal()
     close_to_quit = Signal()
@@ -464,6 +466,15 @@ class MainWindow(QMainWindow):
         self.check_perm_button.setVisible(sys.platform == "darwin")
         row.addWidget(self.check_perm_button)
         perm_box.addLayout(row)
+        self.renew_perm_button = QPushButton("修复旧授权")
+        self.renew_perm_button.setObjectName("secondaryButton")
+        self.renew_perm_button.setToolTip("仅清除语流旧的辅助功能记录，随后由 macOS 再次请求确认。不影响其他软件或麦克风。")
+        self.renew_perm_button.clicked.connect(self.renew_permissions_requested.emit)
+        self.renew_perm_button.hide()
+        perm_box.addWidget(self.renew_perm_button)
+        self.renew_perm_note = _label("旧开关已开却无效？仅清理语流的旧辅助功能记录，再由系统请求允许。", "tiny", wrap=True)
+        self.renew_perm_note.hide()
+        perm_box.addWidget(self.renew_perm_note)
         box.addWidget(perm_card)
 
         trigger_card, trigger_box = self._card()
@@ -543,6 +554,25 @@ class MainWindow(QMainWindow):
             "tiny", wrap=True))
         box.addWidget(startup_card)
 
+        updates, update_box = self._card()
+        row = _hbox(spacing=12)
+        row.addWidget(_label("软件更新  ·  v" + __version__, "sectionTitle"), 1)
+        self.update_button = QPushButton("检查更新")
+        self.update_button.setObjectName("secondaryButton")
+        self.update_button.clicked.connect(self.update_requested.emit)
+        row.addWidget(self.update_button)
+        update_box.addLayout(row)
+        self.auto_update_check = QCheckBox("自动检查并下载 GitHub 正式版，确认后重启安装")
+        update_box.addWidget(self.auto_update_check)
+        self.update_status = _label("仅访问 GitHub 获取版本和安装包，不发送听写内容。", "tiny", wrap=True)
+        self.update_status.setTextFormat(Qt.TextFormat.PlainText)
+        update_box.addWidget(self.update_status)
+        self.update_progress = QProgressBar()
+        self.update_progress.setRange(0, 100)
+        self.update_progress.hide()
+        update_box.addWidget(self.update_progress)
+        box.addWidget(updates)
+
         corr_card, corr_box = self._card()
         corr_box.addWidget(_label("智能修正", "sectionTitle"))
         self.correction_check = QCheckBox("启用本地 AI 修正（识别文字会先上屏，不等待模型）")
@@ -572,7 +602,8 @@ class MainWindow(QMainWindow):
             "• 音频只在内存中经过流式识别，不保存录音文件。<br>"
             "• 不保存转写历史；主窗口显示的“上次听写”只存在于本次运行。<br>"
             "• 日志只包含状态、耗时和错误类型，不包含转写正文。<br>"
-            "• 默认使用本机模型，不发送云端请求；如果你配置了服务地址，识别或修正请求会发送到该地址。"
+            "• 默认使用本机模型，语音不发往云端；如果你配置了服务地址，识别或修正请求会发送到该地址。<br>"
+            "• 开启软件更新后会访问 GitHub 检查版本和下载程序，不会上传音频、转写或模型。"
             "</div>"
         )
         about.setObjectName("muted")
@@ -595,6 +626,19 @@ class MainWindow(QMainWindow):
 
     def set_hide_on_close(self, enabled: bool) -> None:
         self._hide_on_close = bool(enabled)
+
+    def set_update_status(self, message: str, action: str = "检查更新", *, busy: bool = False) -> None:
+        self.update_status.setText(message)
+        self.update_button.setText(action)
+        self.update_button.setEnabled(not busy)
+        self.update_progress.hide()
+
+    def set_update_progress(self, done: int, total: int) -> None:
+        self.update_progress.setVisible(total > 0)
+        if total:
+            self.update_progress.setValue(min(100, done * 100 // total))
+        else:
+            self.update_status.setText("正在检查安装包和应用身份…")
 
     def set_autostart_availability(self, supported: bool, reason: str = "") -> None:
         self._autostart_supported = bool(supported)
@@ -687,6 +731,10 @@ class MainWindow(QMainWindow):
                 self.home_mic_label.setStyleSheet("color: #FF9E9E;")
             else:
                 self.home_mic_label.setStyleSheet("")
+
+    def set_renew_visible(self, visible: bool) -> None:
+        self.renew_perm_button.setVisible(visible)
+        self.renew_perm_note.setVisible(visible)
 
     def set_permission_status(self, ok: bool, message: str, *, can_request: bool = True) -> None:
         if ok:
@@ -868,6 +916,7 @@ class MainWindow(QMainWindow):
         self.correction_check.setChecked(bool(cfg.correction_enabled))
         self.autostart_check.setChecked(bool(cfg.autostart) and self._autostart_supported)
         self.background_check.setChecked(bool(cfg.continue_in_background))
+        self.auto_update_check.setChecked(cfg.auto_update)
         self.toggle_key_label.setText(format_shortcut(toggle_tokens))
         self.toggle_hint_label.setText("按一次开始 · 再按一次停止")
         if cfg.hold_enabled:
@@ -906,6 +955,7 @@ class MainWindow(QMainWindow):
             correction_enabled=bool(self.correction_check.isChecked()),
             autostart=bool(self.autostart_check.isChecked()) and self._autostart_supported,
             continue_in_background=bool(self.background_check.isChecked()),
+            auto_update=self.auto_update_check.isChecked(),
         )
 
     def _save_config_from(self, feedback: QLabel, pending: str) -> None:
@@ -965,8 +1015,10 @@ class MainWindow(QMainWindow):
             services.append("识别")
         if cfg.llm_source == "service" and cfg.correction_enabled:
             services.append("修正")
-        self.home_network_label.setText(
-            ("使用服务地址（" + "、".join(services) + "）") if services else "默认本地 · 无云端请求")
+        usage = "服务：" + "、".join(services) if services else "本地听写"
+        if cfg.auto_update and getattr(sys, "frozen", False):
+            usage += " · GitHub 更新"
+        self.home_network_label.setText(usage)
 
     def _reset_shortcuts(self) -> None:
         self.toggle_capture.set_spec(default_toggle_shortcut())

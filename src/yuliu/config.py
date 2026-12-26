@@ -44,6 +44,7 @@ class AppConfig:
     show_preview: bool = True
     autostart: bool = False
     continue_in_background: bool = True
+    auto_update: bool = True
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

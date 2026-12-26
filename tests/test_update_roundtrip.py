@@ -1,0 +1,134 @@
+"""Exercise the native updater on disposable fixtures, never the installed app or GitHub."""
+import hashlib
+import io
+import json
+import plistlib
+import shlex
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from yuliu import __version__, mac_identity, update_install as install, update_ui as ui, updates as api
+
+CHILD = Path(__file__).with_name("update_fixture.py")
+MAC_EXE = Path("Contents/MacOS") / mac_identity.BUNDLE[:-4]
+
+
+def build_mac(app, version):
+    binary = app / MAC_EXE
+    binary.parent.mkdir(parents=True)
+    (app / "Contents/Info.plist").write_bytes(plistlib.dumps(dict(
+        CFBundleExecutable=binary.name, CFBundleIdentifier=mac_identity.BUNDLE_ID,
+        CFBundlePackageType="APPL", CFBundleShortVersionString=version, CFBundleVersion=version)))
+    python = shlex.quote(sys.executable)
+    script = f'#!/bin/sh\nexec {python} {shlex.quote(str(CHILD))} "$0" "$@"\n'
+    binary.write_text(script)
+    binary.chmod(0o755)
+    subprocess.run(["/usr/bin/codesign", "--sign", "-", "--force", str(app)], check=True)
+
+
+@pytest.fixture(scope="module")
+def windows_exe(tmp_path_factory):
+    if sys.platform != "win32":
+        return None
+    folder = tmp_path_factory.mktemp("win-fixture")
+    subprocess.run([sys.executable, "-m", "PyInstaller", "--onefile", "--noconfirm",
+                    "--log-level", "WARN", "--noupx", "--name", "upgrade-probe",
+                    "--paths", str(Path(__file__).parents[1] / "src"), str(CHILD)],
+                   cwd=folder, check=True, timeout=300)
+    return folder / "dist/upgrade-probe.exe"
+
+
+def stage_and_restart(root):
+    """Run as the outgoing process, so the real OS helper has to wait for its exit."""
+    name = api.platform_asset()
+    target = root / (mac_identity.BUNDLE if name == api.MAC else "portable copy.exe")
+    sys.frozen = True
+    sys.executable = str(target / MAC_EXE if name == api.MAC else target)
+    if name == api.MAC:
+        # Do not register a second copy of the real bundle ID in LaunchServices.
+        launcher = '"$target/Contents/MacOS/' + MAC_EXE.name + '"'
+        install.MAC_SWAP = install.MAC_SWAP.replace('/usr/bin/open -n "$target" --args', launcher).replace(
+            '/usr/bin/open -n "$target"', launcher)
+        assert "/usr/bin/open" not in install.MAC_SWAP
+    data = (root / name).read_bytes()
+    release = api.Release(__version__, name, len(data), hashlib.sha256(data).hexdigest())
+    assets = [dict(name=n, state="uploaded", digest="sha256:" + release.sha256, size=len(data),
+                   browser_download_url=release.url.replace(name, n)) for n in (name, api.SUMS)]
+    metadata = dict(draft=False, prerelease=False, tag_name="v" + release.version, assets=assets)
+    files = {api.LATEST: json.dumps(metadata).encode(), release.url: data,
+             assets[1]["browser_download_url"]: f"{release.sha256}  {name}".encode()}
+    api.__version__ = "0.0.1"
+    api._get = lambda url: io.BytesIO(files[url])
+    host = SimpleNamespace(config=SimpleNamespace(auto_update=True), window=Mock(), tray=None)
+    manager = SimpleNamespace(host=host, window=host.window, ready=None, busy=False, closed=False)
+    manager.cancel = threading.Event()
+    manager.check = lambda **args: ui.UpdateManager.check(manager, **args)
+
+    def run(key, worker):
+        assert key == ui.KEY
+        result = worker(Mock())
+        ui.UpdateManager.finished(manager, True, result)
+
+    host.tasks = SimpleNamespace(run=run)
+    ui.UpdateManager.automatic(manager)
+    assert manager.ready and manager.ready.release == release, host.window.mock_calls
+    assert install.installation() == target
+    print("AUTO_CHECK_DOWNLOAD_VERIFY_OK", flush=True)
+    install.restart(manager.ready)
+
+
+@pytest.mark.skipif(not api.platform_asset(), reason="requires native arm64 Mac or x64 Windows")
+@pytest.mark.parametrize("starts", [True, False], ids=["restart", "rollback"])
+def test_native_update_roundtrip(tmp_path, windows_exe, starts):
+    root = tmp_path / "更新 test space"
+    root.mkdir()
+    sentinel = root / "settings-and-models"
+    sentinel.write_bytes(b"must survive")
+    if not starts:
+        (root / "refuse").touch()
+    if sys.platform == "darwin":
+        target = root / mac_identity.BUNDLE
+        build_mac(target, "0.0.1")
+        new = tmp_path / mac_identity.BUNDLE
+        build_mac(new, __version__)
+        subprocess.run(["/usr/bin/ditto", "-c", "-k", "--keepParent", str(new), str(root / api.MAC)], check=True)
+    else:
+        target = root / "portable copy.exe"
+        shutil.copyfile(windows_exe, target)
+        shutil.copyfile(windows_exe, root / api.WINDOWS)
+    original_inode = target.stat().st_ino
+    result = subprocess.run([sys.executable, str(Path(__file__).resolve()), str(root)],
+                            timeout=120, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert "AUTO_CHECK_DOWNLOAD_VERIFY_OK" in result.stdout
+    marker = root / ("restarted" if starts else "restored")
+    deadline = time.monotonic() + 90
+    while time.monotonic() < deadline:
+        stages = list(root.glob(".yuliu-update-*"))
+        if marker.exists() and (not starts or not stages):
+            break
+        time.sleep(0.15)
+    assert marker.is_file(), list(root.iterdir())
+    print(sys.platform, "auto-check, verified download, swap,", marker.name, "OK")
+    assert (target.stat().st_ino != original_inode) == starts
+    assert sentinel.read_bytes() == b"must survive"
+    assert not (root / ("restored" if starts else "restarted")).exists()
+    if starts:
+        assert not stages
+    else:
+        assert len(stages) == 1 and not (stages[0] / "started").exists()
+    if sys.platform == "darwin":
+        info = plistlib.loads((target / "Contents/Info.plist").read_bytes())
+        assert info["CFBundleShortVersionString"] == (__version__ if starts else "0.0.1")
+
+
+if __name__ == "__main__":
+    stage_and_restart(Path(sys.argv[1]))

@@ -11,6 +11,12 @@ from PyInstaller.utils.hooks import collect_all, collect_submodules
 SPEC_DIR = Path(SPECPATH).resolve()
 ROOT = SPEC_DIR.parent
 
+# Build updates off to the side; PyInstaller otherwise deletes the existing bundle.
+if (Path(DISTPATH) / "Yuliu.app").exists():
+    raise SystemExit("已有语流应用，请用 bash packaging/macos_update.sh 更新，或指定独立的 --distpath。")
+if os.environ.get("YULIU_CODESIGN_IDENTITY"):
+    os.environ["PYINSTALLER_STRICT_BUNDLE_CODESIGN_ERROR"] = "1"
+
 datas = []
 binaries = []
 hiddenimports = []
@@ -73,8 +79,8 @@ app = BUNDLE(
     info_plist={
         "CFBundleDisplayName": "语流",
         "CFBundleName": "语流",
-        "CFBundleShortVersionString": "0.3.1",
-        "CFBundleVersion": "0.3.1",
+        "CFBundleShortVersionString": "0.3.2",
+        "CFBundleVersion": "0.3.2",
         "NSHighResolutionCapable": True,
         "LSMinimumSystemVersion": "13.0",
         "LSUIElement": True,

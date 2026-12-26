@@ -40,7 +40,7 @@ jobs:
   macos:
     if: ${{ github.event_name == 'push' || inputs.build_macos || vars.ENABLE_MACOS == 'true' }}
     runs-on: macos-15
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -52,7 +52,9 @@ jobs:
           python -m pip install -e '.[dev]'
       - name: Check architecture
         run: test "$(uname -m)" = arm64
-      - name: Build .app bundle
+      - name: Build free Apple Silicon application
+        env:
+          YULIU_CODESIGN_IDENTITY: ""
         run: python -m PyInstaller --noconfirm --clean packaging/yuliu_macos.spec
       - name: Verify macOS bundle
         run: |
@@ -61,6 +63,17 @@ jobs:
           dist/Yuliu.app/Contents/MacOS/Yuliu --version
       - name: Zip macOS artifact
         run: ditto -c -k --sequesterRsrc --keepParent dist/Yuliu.app dist/Yuliu-macOS-arm64.zip
+      - name: Check the archive users actually install
+        run: |
+          set -euo pipefail
+          unpacked=$(mktemp -d "$RUNNER_TEMP/check.XXXXXXXX")
+          ditto -x -k 'dist/Yuliu-macOS-arm64.zip' "$unpacked"
+          app="$unpacked/Yuliu.app"
+          codesign --verify --deep --strict -R='identifier "io.yuliu.app"' "$app"
+          codesign -dv "$app" 2>&1 | awk '/^Signature=adhoc$/ {ok=1} END {exit !ok}'
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            test "$(/usr/libexec/PlistBuddy -c Print:CFBundleShortVersionString "$app/Contents/Info.plist")" = "${GITHUB_REF_NAME#v}"
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: Yuliu-macOS-arm64
@@ -90,5 +103,5 @@ jobs:
             artifacts/SHA256SUMS.txt
           body: |
             Windows x64：下载 EXE。macOS（Apple Silicon）：下载 ZIP，解压后将语流移入“应用程序”。
-            Mac 包为临时签名，未经 Apple 公证；升级后可能需要重新授权辅助功能。模型请在应用内下载。
+            Mac 免费版使用临时签名，未经 Apple 公证。更新后系统可能要求重新确认权限。请保留原路径，首次安装请将语流移入“应用程序”。模型请在应用内下载。
           generate_release_notes: true

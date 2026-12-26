@@ -30,6 +30,7 @@ def build_parser() -> argparse.ArgumentParser:
         description="语流 — 离线、实时的光标旁语音输入。无参数启动桌面应用。",
     )
     parser.add_argument("--version", action="version", version=f"yuliu {__version__}")
+    parser.add_argument("--update-token", default="", help=argparse.SUPPRESS)
     parser.add_argument("--list-devices", action="store_true", help="列出可用的音频输入设备")
     parser.add_argument("--diagnose", action="store_true", help="显示模型、权限与设备的只读诊断")
     parser.add_argument("--transcribe", type=Path, metavar="WAV", help="离线转写一个 WAV 文件（诊断用）")
@@ -187,7 +188,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.benchmark is not None:
         return _run_benchmark(args)
     from .app import run_gui
-    return run_gui(start_hidden=bool(args.background))
+    return run_gui(start_hidden=bool(args.background), update_token=args.update_token)
 
 
 if __name__ == "__main__":

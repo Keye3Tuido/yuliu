@@ -5,7 +5,11 @@ verification. It deliberately fails closed when Accessibility is unavailable.
 """
 from __future__ import annotations
 
+import plistlib
+import subprocess
+import sys
 import threading
+from pathlib import Path
 import time
 from typing import Any
 
@@ -48,9 +52,9 @@ class MacInput:
             if self._as.AXIsProcessTrusted():
                 return True, ""
         except Exception:
-            return False, "无法读取辅助功能状态，请退出并重新打开语流后再检查。"
-        return False, ("macOS 尚未授权当前版本。请在“隐私与安全性 → 辅助功能”中开启语流。"
-                       "若已开启仍无效，请退出语流，移除旧条目，重新添加当前的 Yuliu.app。")
+            return False, "未能读取辅助功能状态，请稍后点“重新检查”。"
+        return False, ("请在 macOS 辅助功能中开启语流。更新后若旧开关无效，"
+                       "点击下方“修复旧授权”，无需手动删除条目。")
 
     def prompt_permissions(self) -> None:
         # macOS owns the asynchronous prompt. Never open Settings behind it,
@@ -58,6 +62,24 @@ class MacInput:
         if not self._load():
             raise RuntimeError(_missing_reason(ImportError()))
         self._as.AXIsProcessTrustedWithOptions({self._as.kAXTrustedCheckOptionPrompt: True})
+
+    def renew_accessibility(self) -> None:
+        """Requires explicit repair or opt-in on the immediately preceding upgrade."""
+        if sys.platform != "darwin" or not getattr(sys, "frozen", False) or not self._load():
+            raise RuntimeError("只能在正式应用中重新授权。")
+        exe = Path(sys.executable).resolve()
+        if exe.parts[-3:] != ("Contents", "MacOS", "Yuliu") or exe.parents[2].suffix != ".app":
+            raise RuntimeError("请从已安装的应用启动。")
+        # The bundle ID is fixed: never take a reset target from a setting, CLI or update.
+        bundle_id = "io.yuliu.app"
+        with (exe.parents[1] / "Info.plist").open("rb") as info:
+            if plistlib.load(info).get("CFBundleIdentifier") != bundle_id:
+                raise RuntimeError("此包不是语流，已停止重新授权。")
+        if self._as.AXIsProcessTrusted():
+            return
+        subprocess.run(["/usr/bin/tccutil", "reset", "Accessibility", bundle_id],
+                       check=True, timeout=5, capture_output=True)
+        self.prompt_permissions()
 
     # -- AX helpers ------------------------------------------------------
     @staticmethod

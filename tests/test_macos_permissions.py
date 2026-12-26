@@ -28,12 +28,15 @@ def test_recheck_and_return_from_settings_are_silent(monkeypatch):
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     app = Mock(_hotkeys_started=False, _hotkeys_disabled=False, _quitting=False)
+    app._perm_timer.isActive.return_value = False
     app._refresh_permissions = lambda: YuliuApp._refresh_permissions(app)
     app._input.permissions_ok.return_value = False, "missing"
     YuliuApp._on_permissions_check(app)
     app._input.prompt_permissions.assert_not_called()
     YuliuApp._on_permissions_requested(app)
     app._input.prompt_permissions.assert_called_once()
+    app._perm_timer.isActive.return_value = True
+    YuliuApp._on_permissions_requested(app)
     app._perm_timer.start.assert_called_once()
     app._perm_polls = 59
     YuliuApp._poll_permissions(app)
@@ -42,6 +45,7 @@ def test_recheck_and_return_from_settings_are_silent(monkeypatch):
     app._hotkeys.start.return_value = True
     YuliuApp._on_app_state_changed(app, Qt.ApplicationState.ApplicationActive)
     YuliuApp._on_permissions_check(app)
+    YuliuApp._on_permissions_requested(app)
     app._hotkeys.start.assert_called_once()
     app._input.prompt_permissions.assert_called_once()
     assert app.window.set_permission_status.call_args.args[0] is True

@@ -3,11 +3,13 @@
 ## 一键启动（源码）
 
 - **Windows**：双击仓库根目录 `Yuliu.cmd`。首次自动创建 `.venv` 并安装依赖；之后用 venv 的 `pythonw.exe -m yuliu` 启动，不保留控制台窗口。`YULIU_LAUNCHER_CONSOLE=1` 可强制使用有控制台的 python.exe（诊断用），`cmd /c "set YULIU_LAUNCHER_CONSOLE=1&& Yuliu.cmd --version"` 应输出 `yuliu 0.3.0`。
-- **macOS**：双击 `Yuliu.command` 首次构建 `dist/Yuliu.app`，之后通过 Launch Services 复用该应用。源码变更后请先退出语流，执行 `.venv/bin/python -m PyInstaller --noconfirm packaging/yuliu_macos.spec` 重建。本地临时签名在重建后可能需要重新授权。请只授权语流，不要授权终端。
+- **macOS**：首次双击 `Yuliu.command` 构建并启动 `dist/Yuliu.app`。以后直接打开同一应用。更新源码后请退出语流，执行 `bash packaging/macos_update.sh`。新旧包必须满足彼此的签名要求，否则保留旧版。只给语流授权，不要给终端授权。
 
-macOS 本机开发签名：在构建前设置 `YULIU_CODESIGN_IDENTITY` 为选定开发证书的完整名称或 SHA-1 指纹，后续更新沿用同一开发团队签名和包标识。未设置时使用临时签名。使用 `codesign --verify --deep --strict dist/Yuliu.app` 和 `codesign -d -r- dist/Yuliu.app` 核对签名和应用身份。
+本机开发：首次构建前可设置 `YULIU_CODESIGN_IDENTITY` 为指定开发证书的完整名称或 SHA-1 指纹。更新脚本默认匹配已装应用的原证书，找不到时停止，绝不改用临时签名。备份留在 `dist/.yuliu-backup.*/previous.bundle`。临时签名版需另行构建到新目录，首次切换到稳定签名时可能要重新授权。
 
-首次更换签名后，请在语流设置页点“重新检查”（不弹窗）。如仍未授权，点击“请求授权”，在 macOS 提示中自行选择是否打开系统设置。若旧条目已开启但无效，请完全退出语流，在“隐私与安全性 → 辅助功能”移除旧语流，重新添加当前的 `dist/Yuliu.app`，再启动语流。
+免费版从 GitHub 原位升级时，如果旧版已有辅助功能权限，可在更新确认框勾选“辅助功能失效时，清理语流旧授权并重新请求”。仅当本次升级确实完成、新版静默复查仍未获授权时才执行一次。在 macOS 允许后，语流自动检查并恢复快捷键。系统可能拒绝针对单个应用重置，不能保证每个版本都能清掉旧条目。麦克风权限独立管理。
+
+手动覆盖升级或未勾选时：旧开关已启用却无法听写，可点“设置 → 修复旧授权”。只针对 `io.yuliu.app` 的辅助功能记录。若 macOS 限制重置或未给出弹窗，仍需在系统设置确认。
 - **后台**：`python -m yuliu --background` 启动后不显示主窗口，驻留托盘（Windows）/ 菜单栏（macOS）；没有托盘时退回显示窗口，避免假后台。
 - **自启**：设置 → “启动与后台”可勾选开机自启，默认关闭。Windows 写 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `Yuliu` 值，macOS 写 `~/Library/LaunchAgents/io.yuliu.app.autostart.plist` 并调用 `launchctl bootstrap`；命令来自当前运行时，带 `--background`。无需管理员权限。关闭主窗口是否继续后台运行由“关闭主窗口后继续在后台运行”复选框决定（有托盘时默认开启）。
 
@@ -32,13 +34,15 @@ macOS 本机开发签名：在构建前设置 `YULIU_CODESIGN_IDENTITY` 为选�
     python -m pip install -e '.[dev]'
     python -m PyInstaller --noconfirm --clean packaging/yuliu_macos.spec
 
-`packaging/yuliu_macos.spec` 生成 `dist/Yuliu.app`，含菜单栏模式、麦克风用途说明和本地识别组件。公开构建不使用个人开发证书，采用临时签名，未经 Apple 公证。更多验收项目见 [macOS 清单](../docs/04-macos-checklist.md)。
+固定证书构建的 Mac 更新必须保持 `io.yuliu.app`、开发团队和签名类型稳定，建议退出后在原安装位置替换应用。用 `bash packaging/macos_update.sh --check 旧版.app 新版.app` 检查兼容性，不修改安装。身份一致不等于用户已经授权；麦克风与辅助功能分别由系统管理。
 
 ## GitHub Actions 发布
 
 - `.github/workflows/ci.yml`：push/PR 默认只跑 windows-latest / Python 3.12 测试；macOS 测试可通过 workflow_dispatch 勾选 `run_macos` 手动触发（macos-15）。
+- 双平台验证不依赖创建 Release。Windows CI 在临时路径构建 PyInstaller 单文件测试程序，实际经 PowerShell 替换、执行新版和失败还原。Apple Silicon 可运行 `python -m pytest -v tests/test_update_roundtrip.py`，使用临时签名的隔离应用，直接执行测试入口以免把副本注册到系统。测试在本地提供模拟发布响应，不接触真实授权、模型或安装目录。
 - 推送 `v*` 标签时，[发布工作流](../.github/workflows/release.yml) 同时构建 Windows x64 与 macOS arm64。两项成功才发布同一 Release，并附两个文件的 `SHA256SUMS.txt`。手动运行默认只构建 Windows，可勾选 `build_macos` 追加 Mac 构建；手动作业不发布。
-- v0.3.0 实测：Windows release job success；macOS job 因 GitHub-hosted runner 未分配（macos-14 报镜像退役，macos-15 排队 15 分钟后被取消）没有产出 macOS 包，标签触发的 release job 被跳过；该版本由 API 手动发布 Release 并附 Windows artifact + SHA256。v0.3.1 起，若 Mac runner 不可用，先取消未完成的标签构建，再用同一提交在 Apple Silicon 主机执行 `env -u YULIU_CODESIGN_IDENTITY python -m PyInstaller --clean --noconfirm packaging/yuliu_macos.spec`、`codesign --verify --deep --strict dist/Yuliu.app` 和 `ditto -c -k --sequesterRsrc --keepParent dist/Yuliu.app dist/Yuliu-macOS-arm64.zip`。只取同一提交的 Windows 产物，校验两份文件后在同一草稿中上传双包与校验值，再公开。
+- macOS 公共版在 GitHub arm64 运行器上构建，使用系统自带的临时签名，免费，不需要 Developer ID、付费公证或上传私人证书。发布前重新解压并校验标识、深度签名和版本号。
+- 本机固定签名与免费公开版不可混装。固定签名更新必须双向验证；临时签名变更后可能重新授权，不承诺可继承隐私权限。请勿把个人开发证书随包分发。
 
 ## 运行时与数据位置
 
