@@ -29,12 +29,11 @@
 
 ## 4. 模型组件
 
-- [ ] 模型与修正页的两个入口分别打开独立窗口；窗口内默认本地模型是使用中的卡片，能添加 URL 下载卡、选已下载模型、填服务地址，设为当前/配置/删除后状态正确刷新。
-- [ ] 地址输入空白时服务默认回退 http://127.0.0.1:8000/v1 / whisper-1 与 http://127.0.0.1:11434/v1 / yuliu-local；自定义 URL 和已下载模型选择可用。
-- [ ] 通过“模型与修正”下载 ASR（约 161 MB）、本地修正模型（约 553 MB）和 Apple Silicon 运行时（约 17.1 MB）；验证 SHA-256 成功。
-- [ ] 下载完成并重启且断网后：识别、修正、设置和重启都可用，无网络请求。
+- [ ] 清空测试目录、断网启动，核对 X-ASR、SenseVoiceSmall、Qwen 以及运行时从包内准备，重启复用已校验文件。
+- [ ] 首次默认双开，中英实时输入，粤日韩收尾复核；两卡可单选，五语单开结束后出字，重启保留选择。
+- [ ] 旧服务卡不显示、不访问；模型损坏从完整包恢复，包内也损坏时显示重试提示。
 - [ ] llama-server 只监听 127.0.0.1；未带 API key 的请求被拒绝；关闭应用后无残留 llama-server。
-- [ ] 修正服务地址（例如 Ollama 的 /v1）与识别服务地址（OpenAI 兼容）可用；关闭“启用本地 AI 修正”后快路径仍正常。
+- [ ] 关闭修正不影响双开，切换识别模式不改变修正开关。
 - [ ] 低端内存压力（8 GB）下首次加载与服务启动无崩溃；必要时记录可接受的延迟。
 
 ## 5. 一键启动、后台与自启（v0.2）
@@ -59,5 +58,4 @@
 
 - 焦点读取使用 ApplicationServices AXUIElement；写入使用 pynput macOS Controller（CGEventKeyboardSetUnicodeString）。
 - caret 位置依赖 AXSelectedTextRange + AXBoundsForRange；取不到时会回退到控件位置/鼠标，应记录哪些应用命中哪一级回退。
-- Intel Mac 没有自动下载的 llama 运行时配置，只支持外部服务；若需要自动安装，补 Intel 资源并测试。
-- 自动运行时的 tar.gz 解压后含单一 llama-b13710 顶层目录，`extract_runtime_archive()` 会搬平并设置可执行位，这里仅在 Windows 上做了解压路径单元推理，未在 mac 执行。
+- 当前 macOS 完整包面向 Apple Silicon；运行时解压后应能找到可执行的 llama-server。

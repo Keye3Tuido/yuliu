@@ -26,6 +26,8 @@ ERROR = "error"
 # The local worker drains the stream with 1.5 s of trailing silence after stop;
 # this budget also covers queued chunks, decoding and the final service request.
 ASR_FINAL_GRACE_SECONDS = 4.0
+# Offline segments can still be running when recording stops.
+OFFLINE_FINAL_GRACE_SECONDS = 18.0
 
 
 class _AsrBridge(QObject):
@@ -79,6 +81,7 @@ class DictationController(QObject):
         self._sentinel: object | None = None
         self._stop_requested_at: float | None = None
         self._final_event_received = False
+        self._offline_pass = False
         self._final_hard_deadline = 0.0
         self._pending_future: Future | None = None
         self._pending_request: CorrectionRequest | None = None
@@ -232,6 +235,7 @@ class DictationController(QObject):
         self._sentinel = object()
         self._stop_requested_at = None
         self._final_event_received = False
+        self._offline_pass = self.config.asr_mode in ("dual", "sensevoice")
         self._final_hard_deadline = 0.0
         self._pending_future = None
         self._pending_request = None
@@ -317,7 +321,7 @@ class DictationController(QObject):
     def _on_asr_update(self, generation: int, text: str, final: bool) -> None:
         if generation != self._generation or self._transcript is None:
             return
-        if self.state not in (LISTENING, FINALIZING):
+        if self.state not in (LISTENING, FINALIZING) or self._final_event_received:
             return
         now = time.monotonic()
         if self.state == FINALIZING and final and not self._final_event_received:
@@ -373,10 +377,13 @@ class DictationController(QObject):
                 return
         if self.state == LISTENING:
             self._transcript.tick(now)  # type: ignore[union-attr]
-            self._advance_corrections(now, final=False)
+            # An offline result may replace the whole live transcript. Correct it only once.
+            if not self._offline_pass:
+                self._advance_corrections(now, final=False)
         elif self.state == FINALIZING:
             if not self._final_event_received:
-                if self._stop_requested_at is not None and now - self._stop_requested_at > ASR_FINAL_GRACE_SECONDS:
+                grace = OFFLINE_FINAL_GRACE_SECONDS if self._offline_pass else ASR_FINAL_GRACE_SECONDS
+                if self._stop_requested_at is not None and now - self._stop_requested_at > grace:
                     # The ASR worker did not deliver a final event. Freeze the
                     # last visible text and continue with the correction budget.
                     self._transcript.mark_final()  # type: ignore[union-attr]

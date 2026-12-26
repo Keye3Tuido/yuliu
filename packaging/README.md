@@ -13,18 +13,23 @@
 - **后台**：`python -m yuliu --background` 启动后不显示主窗口，驻留托盘（Windows）/ 菜单栏（macOS）；没有托盘时退回显示窗口，避免假后台。
 - **自启**：设置 → “启动与后台”可勾选开机自启，默认关闭。Windows 写 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `Yuliu` 值，macOS 写 `~/Library/LaunchAgents/io.yuliu.app.autostart.plist` 并调用 `launchctl bootstrap`；命令来自当前运行时，带 `--background`。无需管理员权限。关闭主窗口是否继续后台运行由“关闭主窗口后继续在后台运行”复选框决定（有托盘时默认开启）。
 
-## Windows（v0.3 已本地重建并冒烟）
+## 桌面打包前准备
 
-    .\.venv\Scripts\python.exe -m pip install pyinstaller
+在目标平台安装项目开发依赖后运行 `python scripts/bundle_models.py --download`。本地已有全部文件时去掉 `--download` 只做校验。`YULIU_MODELS_DIR` 指定缓存目录，`YULIU_SENSEVOICE_DIR` 可指定已解压的 2024-07-17 五语原版目录。三个 spec 均要求七个模型文件、对应平台的 llama.cpp 归档和许可齐全，不在打包时联网。首次从源码构建 Mac 应用或运行更新脚本前也要准备资源。
+
+## Windows
+
+    ./.venv/Scripts/python.exe -m pip install -e ".[dev]"
+    ./.venv/Scripts/python.exe scripts/bundle_models.py --download
     .\.venv\Scripts\pyinstaller.exe --noconfirm --clean Yuliu.spec
 
-产物：`dist/Yuliu/Yuliu.exe`（onedir，约 193 MB；`dist/`、`build/` 被 .gitignore 忽略，不提交）。模型仍由应用内首次下载。窗口程序（console=False）不适合从命令行读输出；CLI 请运行源码 `python -m yuliu ...`。
+目录版入口：`dist/Yuliu/Yuliu.exe`，请保留整个目录。图形应用不附控制台，命令行诊断可运行 `python -m yuliu`。
 
 **单文件便携版（推荐给最终用户的一键启动）**：
 
     .\.venv\Scripts\pyinstaller.exe --noconfirm --clean YuliuPortable.spec
 
-生成 `dist/YuliuPortable.exe`（约 73.7 MB，PyInstaller onefile）。冒烟：在独立 YULIU_HOME、Qt offscreen、禁用热键/托盘下启动，约 4.5 秒内日志出现 `app_start version=0.3.0`、`task_finished key=load_asr ok=True` 与 `task_finished key=start_llm:1 ok=True`。单文件首次启动需先解压到临时目录，所以比 onedir 启动略慢；日志、模型与设置仍存用户数据目录。发布工作流已改用这个单文件产物作为 Windows 下载。
+单文件版使用 `python scripts/bundle_models.py --verify dist/YuliuPortable.exe` 核对内嵌资源。每次启动都要先解压临时副本；模型缓存、日志和设置在用户数据目录。
 
 打包验证方式：设置 Qt offscreen、禁用热键与托盘、独立 YULIU_HOME，在后台启动 `dist/Yuliu/Yuliu.exe`，检查日志确认 ASR 与本地 Qwen 服务装载。没有用该包做真实桌面前台操作。强制结束父进程可能留下只监听回环的 llama-server，正常“退出语流”会在 cleanup 停止它。
 
@@ -32,7 +37,9 @@
 
     python3 -m venv .venv && source .venv/bin/activate
     python -m pip install -e '.[dev]'
+    python scripts/bundle_models.py --download
     python -m PyInstaller --noconfirm --clean packaging/yuliu_macos.spec
+    python scripts/bundle_models.py --verify dist/Yuliu.app
 
 固定证书构建的 Mac 更新必须保持 `io.yuliu.app`、开发团队和签名类型稳定，建议退出后在原安装位置替换应用。用 `bash packaging/macos_update.sh --check 旧版.app 新版.app` 检查兼容性，不修改安装。身份一致不等于用户已经授权；麦克风与辅助功能分别由系统管理。
 

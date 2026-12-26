@@ -32,7 +32,7 @@ from .hotkey_capture import ShortcutCaptureButton
 from .hotkey_conflicts import find_hotkey_conflict
 from .hotkeys import format_shortcut, normalize_hold_key, parse_shortcut
 from .model_cards import MODEL_SOURCES
-from .models import ASR_MODEL, human_bytes
+from .models import ASR_MODEL, SENSE_MODEL, human_bytes
 from .theme import COLORS, set_inline_status
 from .visuals import OrbView, make_icon
 
@@ -131,7 +131,7 @@ class MainWindow(QMainWindow):
 
         self.nav_buttons = []
         self.nav_group = QButtonGroup(self)
-        for i, text in enumerate(("实时听写", "模型与修正", "设置")):
+        for i, text in enumerate(("离线听写", "模型与修正", "设置")):
             button = QPushButton(text)
             button.setObjectName("navButton")
             button.setCheckable(True)
@@ -213,8 +213,8 @@ class MainWindow(QMainWindow):
         scroll, box = self._new_scroll_page()
         title_row = _hbox(spacing=12)
         title_col = _vbox(spacing=2)
-        title_col.addWidget(_label("实时听写", "pageTitle"))
-        title_col.addWidget(_label("说到，字就到。语音只在你的电脑里流动。", "pageSub"))
+        title_col.addWidget(_label("离线听写", "pageTitle"))
+        title_col.addWidget(_label("语音只在本机处理，不保存录音。", "pageSub"))
         title_row.addLayout(title_col, 1)
         self.state_pill = QLabel()
         self.state_pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -232,10 +232,10 @@ class MainWindow(QMainWindow):
         self.home_asr_banner = QFrame()
         self.home_asr_banner.setStyleSheet("QFrame { background: #2C2517; border: 1px solid #5E4B26; border-radius: 11px; }")
         banner_box = _hbox((14, 10, 12, 10), 12)
-        self.home_asr_banner_text = _label("离线识别模型尚未安装。下载一次后即可离线听写。", "fieldLabel", wrap=True)
+        self.home_asr_banner_text = _label("", "fieldLabel", wrap=True)
         self.home_asr_banner_text.setStyleSheet("color: #FFE1A6; background: transparent; border: none;")
         banner_box.addWidget(self.home_asr_banner_text, 1)
-        self.home_asr_action = QPushButton("安装模型")
+        self.home_asr_action = QPushButton("修复模型")
         self.home_asr_action.setObjectName("primaryButton")
         self.home_asr_action.setCursor(Qt.CursorShape.PointingHandCursor)
         self.home_asr_action.clicked.connect(self.asr_action_requested.emit)
@@ -295,6 +295,7 @@ class MainWindow(QMainWindow):
         status_card, status_box = self._card((22, 18, 22, 18), 10)
         status_box.addWidget(_label("此刻的状态", "cardTitle"))
         self.home_mic_label = self._status_row(status_box, "麦克风")
+        self.home_asr_mode = self._status_row(status_box, "识别模式")
         self.home_asr_pill = QLabel()
         self.home_asr_pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._add_row_widget(status_box, "离线识别", self.home_asr_pill)
@@ -350,7 +351,7 @@ class MainWindow(QMainWindow):
         return label
 
     def _set_default_model_texts(self) -> None:
-        self.set_asr_status("missing", "尚未安装离线识别模型。")
+        self.set_asr_status("loading", "正在检查离线识别模型。")
         self.set_llm_status("disabled", "尚未检查本地修正模型。")
 
     # -- models page -----------------------------------------------------
@@ -362,8 +363,10 @@ class MainWindow(QMainWindow):
         top = _hbox(spacing=12)
         info = _vbox(spacing=5)
         info.addWidget(_label("语音识别模型", "cardTitle"))
-        info.addWidget(_label("X-ASR 480 ms · 中英双语流式识别", "muted", wrap=True))
+        self.asr_mode_label = _label("", "fieldLabel", wrap=True)
+        info.addWidget(self.asr_mode_label)
         info.addWidget(_label(MODEL_SOURCES["asr"], "tiny", wrap=True))
+        info.addWidget(_label(MODEL_SOURCES["sensevoice"], "tiny", wrap=True))
         top.addLayout(info, 1)
         self.asr_badge = QLabel()
         self.asr_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -376,7 +379,7 @@ class MainWindow(QMainWindow):
         self.asr_progress.hide()
         asr_box.addWidget(self.asr_progress)
         asr_buttons = _hbox(spacing=10)
-        self.asr_action = QPushButton("下载识别模型")
+        self.asr_action = QPushButton("修复识别模型")
         self.asr_action.setObjectName("primaryButton")
         self.asr_action.setCursor(Qt.CursorShape.PointingHandCursor)
         self.asr_action.clicked.connect(self.asr_action_requested.emit)
@@ -572,8 +575,10 @@ class MainWindow(QMainWindow):
         box.addWidget(updates)
 
         corr_card, corr_box = self._card()
-        corr_box.addWidget(_label("智能修正", "sectionTitle"))
-        self.correction_check = QCheckBox("启用本地 AI 修正（识别文字会先上屏，不等待模型）")
+        corr_box.addWidget(_label("识别与智能修正", "sectionTitle"))
+        self.settings_asr_mode = _label("", "muted", wrap=True)
+        corr_box.addWidget(self.settings_asr_mode)
+        self.correction_check = QCheckBox("启用本地 AI 修正")
         corr_box.addWidget(self.correction_check)
         corr_box.addWidget(_label("在“模型与修正”页打开本地纠错窗口，点击“配置”选择整理模板。", "tiny", wrap=True))
         box.addWidget(corr_card)
@@ -597,7 +602,7 @@ class MainWindow(QMainWindow):
         about_box.addWidget(_label("隐私与数据", "sectionTitle"))
         about = QLabel(
             "<div style='line-height:165%'>"
-            "• 音频只在内存中经过流式识别，不保存录音文件。<br>"
+            "• 音频只在内存中处理，不保存录音文件。<br>"
             "• 不保存转写历史；主窗口显示的“上次听写”只存在于本次运行。<br>"
             "• 日志只包含状态、耗时和错误类型，不包含转写正文。<br>"
             "• 语音识别和文字修正在本机完成。<br>"
@@ -676,12 +681,13 @@ class MainWindow(QMainWindow):
         if state == "listening":
             set_inline_status(self.state_pill, "● 正在聆听", "info")
             self.state_title.setText("正在聆听…")
-            self.state_desc.setText("请自然说话。文字会实时出现在输入框里；再次按快捷键或松开长按键即可结束。")
+            timing = "结束后显示整句文字" if self.base_config.asr_mode == "sensevoice" else "实时显示文字"
+            self.state_desc.setText(f"请自然说话，{timing}。再次按快捷键或松开长按键即可结束。")
             self.hero_orb.set_mode("listening")
         elif state == "finalizing":
             set_inline_status(self.state_pill, "● 正在收尾", "info")
             self.state_title.setText("正在收尾…")
-            self.state_desc.setText("正在排空剩余尾音并完成本地修正。期间若继续输入、点击或焦点离开，会停止改写输入框，但本地修正仍会完成并更新上次听写预览。")
+            self.state_desc.setText("正在处理最后的语音。此时继续输入、点击或切换焦点会停止改写输入框。最终结果可在上次听写中查看。")
             self.hero_orb.set_mode("finalizing")
         else:
             set_inline_status(self.state_pill, "待命", "neutral")
@@ -761,25 +767,25 @@ class MainWindow(QMainWindow):
         if status == "missing":
             set_inline_status(self.asr_badge, "未安装", "warn")
             self.asr_progress.hide()
-            self.asr_action.setText("下载识别模型 · " + human_bytes(ASR_MODEL.total_bytes))
+            self.asr_action.setText("修复识别模型")
             self.asr_action.setEnabled(True)
             self.asr_action.show()
             set_inline_status(self.home_asr_pill, "未安装", "warn")
-            self.home_asr_banner_text.setText("离线识别模型尚未安装。下载一次后即可离线听写。")
-            self.home_asr_action.setText("安装模型")
+            self.home_asr_banner_text.setText(message or "离线识别模型尚未就绪。")
+            self.home_asr_action.setText("修复模型")
             self.home_asr_action.setEnabled(True)
             self.home_asr_action.show()
             self.home_asr_banner.show()
         elif status == "installing":
-            set_inline_status(self.asr_badge, "下载中", "info")
+            set_inline_status(self.asr_badge, "准备中", "info")
             self.asr_progress.setRange(0, 1000)
             self.asr_progress.setValue(0)
             self.asr_progress.show()
-            self.asr_action.setText("正在下载识别模型…")
+            self.asr_action.setText("正在准备识别模型…")
             self.asr_action.setEnabled(False)
             self.asr_action.show()
-            set_inline_status(self.home_asr_pill, "下载中", "info")
-            self.home_asr_banner_text.setText("正在下载离线识别模型。完成后会自动载入。")
+            set_inline_status(self.home_asr_pill, "准备中", "info")
+            self.home_asr_banner_text.setText("正在准备识别模型…")
             self.home_asr_action.hide()
             self.home_asr_banner.show()
         elif status == "loading":
@@ -814,10 +820,10 @@ class MainWindow(QMainWindow):
         pct = max(0.0, min(100.0, 100.0 * done / max(1, total)))
         self.asr_progress.setRange(0, 1000)
         self.asr_progress.setValue(int(pct * 10))
-        set_inline_status(self.asr_badge, f"下载中 {pct:.0f}%", "info")
-        self.asr_action.setText(f"正在下载识别模型… {pct:.0f}%")
+        set_inline_status(self.asr_badge, f"准备中 {pct:.0f}%", "info")
+        self.asr_action.setText(f"正在准备识别模型… {pct:.0f}%")
         self.home_asr_banner_text.setText(
-            f"正在下载离线识别模型… {human_bytes(done)} / {human_bytes(total)}")
+            f"正在准备识别模型… {human_bytes(done)} / {human_bytes(total)}")
 
     def set_llm_status(self, status: str, message: str) -> None:
         self._llm_state = status
@@ -831,14 +837,14 @@ class MainWindow(QMainWindow):
             self.llm_action.show()
             set_inline_status(self.home_llm_pill, "未安装", "warn")
         elif status == "installing":
-            set_inline_status(self.llm_badge, "下载中", "info")
+            set_inline_status(self.llm_badge, "准备中", "info")
             self.llm_progress.setRange(0, 1000)
             self.llm_progress.setValue(0)
             self.llm_progress.show()
-            self.llm_action.setText("正在下载本地修正组件…")
+            self.llm_action.setText("正在准备本地修正组件…")
             self.llm_action.setEnabled(False)
             self.llm_action.show()
-            set_inline_status(self.home_llm_pill, "下载中", "info")
+            set_inline_status(self.home_llm_pill, "准备中", "info")
         elif status == "starting":
             set_inline_status(self.llm_badge, "启动中", "info")
             self.llm_progress.hide()
@@ -870,10 +876,10 @@ class MainWindow(QMainWindow):
         pct = max(0.0, min(100.0, 100.0 * done / max(1, total)))
         self.llm_progress.setRange(0, 1000)
         self.llm_progress.setValue(int(pct * 10))
-        set_inline_status(self.llm_badge, f"下载中 {pct:.0f}%", "info")
-        self.llm_action.setText(f"正在下载本地修正组件… {pct:.0f}%")
+        set_inline_status(self.llm_badge, f"准备中 {pct:.0f}%", "info")
+        self.llm_action.setText(f"正在准备本地修正组件… {pct:.0f}%")
         self.llm_message_label.setText(
-            f"正在下载本地修正模型与运行时… {human_bytes(done)} / {human_bytes(total)}")
+            f"正在准备本地修正模型与运行时… {human_bytes(done)} / {human_bytes(total)}")
 
     def preview_changed(self, text: str) -> None:
         self._last_text = text or ""
@@ -899,8 +905,21 @@ class MainWindow(QMainWindow):
             self.copy_reset_timer.start(1700)
 
     # -- settings helpers ------------------------------------------------
-    def _apply_config_to_ui(self, cfg: AppConfig) -> None:
+    def set_model_config(self, cfg: AppConfig) -> None:
+        """Refresh model choices without resetting pending edits on the settings page."""
         self.base_config = cfg
+        mode, detail, size = {
+            "default": ("X-ASR", "实时识别普通话和英语", ASR_MODEL.total_bytes),
+            "sensevoice": ("SenseVoiceSmall", "结束听写时整句识别，另支持粤语、日语和韩语", SENSE_MODEL.total_bytes),
+            "dual": ("X-ASR + SenseVoiceSmall", "双开：X-ASR 实时识别，SenseVoiceSmall 收尾复核",
+                     ASR_MODEL.total_bytes + SENSE_MODEL.total_bytes),
+        }[cfg.asr_mode]
+        self.home_asr_mode.setText(mode)
+        self.asr_mode_label.setText(f"当前：{mode} · {human_bytes(size)} · {detail}")
+        self.settings_asr_mode.setText(f"识别模式：{mode}。可在“模型与修正”页打开识别模型窗口切换。")
+
+    def _apply_config_to_ui(self, cfg: AppConfig) -> None:
+        self.set_model_config(cfg)
         try:
             toggle_tokens = parse_shortcut(cfg.toggle_shortcut)
             toggle_text = "+".join(toggle_tokens)

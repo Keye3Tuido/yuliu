@@ -107,7 +107,7 @@ def env(monkeypatch):
     capture = FakeCapture(None)
 
     def factory(device): return capture
-    cfg = AppConfig(min_correction_chars=2, stable_hold_ms=100,
+    cfg = AppConfig(asr_mode="default", min_correction_chars=2, stable_hold_ms=100,
                     correction_timeout_ms=500, final_correction_timeout_ms=700)
     asr = FakeAsr()
     notices=[]; states=[]; previews=[]; rejected=[]
@@ -379,6 +379,29 @@ def test_final_asr_grace_covers_the_post_stop_drain(env):
     assert controller.state == IDLE
 
 
+def test_dual_waits_for_review_and_corrects_only_the_winner(env):
+    controller, inp, _, _, clock, *_ = env
+    controller.update_config(replace(controller.config, asr_mode="dual"))
+    corrector = FakeCorrector()
+    controller.set_corrector(corrector, ready=True)
+    start(controller)
+    gen = controller._generation
+    controller._on_asr_update(gen, "我们在座项目汇报", False)
+    clock.advance(0.3)
+    controller._on_tick()
+    assert inp.text and not corrector.calls
+    controller.request_toggle()
+    clock.advance(5)
+    controller._on_tick()
+    assert controller.state == FINALIZING and not corrector.calls
+    controller._on_asr_update(gen, "我们正在做汇报。", True)
+    controller._on_asr_update(gen, "迟到的副路", True)
+    assert wait_until(lambda: bool(corrector.calls))
+    controller._on_tick()
+    assert len(corrector.calls) == 1 and corrector.calls[0].fragment == "我们正在做汇报。"
+    assert inp.text == "我们正在做汇报。"
+
+
 def test_final_correction_is_applied_after_stop(env):
     controller, inp, capture, asr, clock, notices, *_ = env
     corrector = FakeCorrector()
@@ -488,6 +511,7 @@ def test_toggle_hotkey_stop_keeps_local_correction_after_releasing_keys(env, nat
     corrector = BlockingCorrector()
     controller.set_corrector(corrector, ready=True)
     hotkeys = controller._hotkeys
+    hotkeys.update_bindings("ctrl+alt+space", controller.config.hold_key, controller.config.hold_enabled)
     hotkeys._native_hotkeys_active = native
 
     def press_toggle():

@@ -1,8 +1,14 @@
 # -*- mode: python ; coding: utf-8 -*-
+import sys
+from pathlib import Path
 from PyInstaller.utils.hooks import collect_submodules
 from PyInstaller.utils.hooks import collect_all
 
-datas = []
+sys.path.insert(0, str(Path(SPECPATH) / "src"))
+sys.path.insert(0, SPECPATH)
+from scripts.bundle_models import model_datas
+
+datas = model_datas()
 binaries = []
 hiddenimports = []
 hiddenimports += collect_submodules('pynput')

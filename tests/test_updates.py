@@ -120,6 +120,20 @@ def test_official_download_and_corruption(tmp_path, monkeypatch, name):
     files[release.url] = data[:-1] + b"X"
     with pytest.raises(api.UpdateError):
         api.download(release, bad, Mock())
+
+    # Exercise the declared package size without downloading a multi-model bundle.
+    limit = 1536 * 1024 * 1024
+    for size in (0, limit + 1, 1024**3, limit):
+        assets[0]["size"] = entry["size"] = size
+        raw = json.dumps(inventory).encode()
+        assets[-1].update(size=len(raw), digest="sha256:" + hashlib.sha256(raw).hexdigest())
+        files[manifest_url] = raw
+        if 0 < size <= limit:
+            assert api.check_latest().size == size
+        else:
+            with pytest.raises(api.UpdateError, match="GitHub 校验信息"):
+                api.check_latest()
+
     assets[0]["browser_download_url"] = "https://example.org/other"
     with pytest.raises(api.UpdateError):
         api.check_latest()

@@ -7,7 +7,11 @@ on:
         description: 'Also build the Apple Silicon app'
         required: false
         type: boolean
-        default: false
+        default: true
+      synchronized_release:
+        description: 'Check matching versions and notes (disable for independent platform builds)'
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -20,14 +24,21 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Validate synchronized release before building
+        if: inputs.synchronized_release
+        run: python scripts/release_preflight.py
       - name: Install
         run: |
           python -m pip install --upgrade pip
           python -m pip install -e ".[dev]"
       - name: Run Windows tests
         run: python -m pytest -o addopts= tests -q
+      - name: Prepare pinned offline models and llama.cpp runtime
+        run: python scripts/bundle_models.py --download
       - name: Build single-file portable executable
         run: python -m PyInstaller --noconfirm --clean YuliuPortable.spec
+      - name: Verify embedded Windows assets
+        run: python scripts/bundle_models.py --verify dist/YuliuPortable.exe
       - name: Stage Windows artifact
         run: Copy-Item dist/YuliuPortable.exe dist/Yuliu-Windows-x64.exe
       - uses: actions/upload-artifact@v4
@@ -39,18 +50,23 @@ jobs:
   macos:
     if: ${{ inputs.build_macos || vars.ENABLE_MACOS == 'true' }}
     runs-on: macos-15
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Validate synchronized release before building
+        if: inputs.synchronized_release
+        run: python scripts/release_preflight.py
       - name: Install
         run: |
           python -m pip install --upgrade pip
           python -m pip install -e '.[dev]'
       - name: Check architecture
         run: test "$(uname -m)" = arm64
+      - name: Prepare pinned offline models and llama.cpp runtime
+        run: python scripts/bundle_models.py --download
       - name: Build free Apple Silicon application
         env:
           YULIU_CODESIGN_IDENTITY: ""
@@ -68,6 +84,7 @@ jobs:
           unpacked=$(mktemp -d "$RUNNER_TEMP/check.XXXXXXXX")
           ditto -x -k 'dist/Yuliu-macOS-arm64.zip' "$unpacked"
           app="$unpacked/Yuliu.app"
+          python scripts/bundle_models.py --verify "$app"
           codesign --verify --deep --strict -R='identifier "io.yuliu.app"' "$app"
           codesign -dv "$app" 2>&1 | awk '/^Signature=adhoc$/ {ok=1} END {exit !ok}'
           expected=$(python -c 'from yuliu import __version__; print(__version__)')

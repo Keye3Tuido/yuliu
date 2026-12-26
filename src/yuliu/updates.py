@@ -21,7 +21,7 @@ WINDOWS = "Yuliu-Windows-x64.exe"
 SUMS = "SHA256SUMS.txt"
 INVENTORY = "platform-versions.json"
 _PLATFORMS = {MAC: ("macos", "arm64"), WINDOWS: ("windows", "x64")}
-_MAX_SIZE = 512 * 1024 * 1024
+_MAX_SIZE = 1536 * 1024 * 1024  # Three bundled models; match scripts/prepare_release.py.
 
 
 class UpdateError(Exception):

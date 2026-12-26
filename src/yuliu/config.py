@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .model_cards import (
-    DEFAULT_DESCRIPTIONS, MAX_CLEANUP_PROMPT_CHARS, active_card, apply_card,
+    ASR_MODES, DEFAULT_DESCRIPTIONS, MAX_CLEANUP_PROMPT_CHARS, active_card, apply_card,
     card_settings, default_card, valid_translation_target,
 )
 from .models import default_asr_download_url, default_llm_download_url
@@ -60,6 +60,8 @@ class AppConfig:
     autostart: bool = False
     continue_in_background: bool = True
     auto_update: bool = True
+    asr_mode: str = "dual"  # Independent of legacy external card IDs.
+    sensevoice_settings: dict[str, str] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         values = asdict(self)
@@ -82,9 +84,9 @@ class AppConfig:
         for name, value in raw.items():
             if name not in allowed:
                 continue
-            if name in ("asr_default_settings", "llm_default_settings"):
+            if name in ("asr_default_settings", "llm_default_settings", "sensevoice_settings"):
                 if isinstance(value, dict) and value:
-                    kind = "asr" if name == "asr_default_settings" else "llm"
+                    kind = name.split("_", 1)[0]
                     setattr(cfg, name, card_settings(kind, {"description": DEFAULT_DESCRIPTIONS[kind], **value}))
                 continue
             if name in ("asr_cards", "llm_cards"):
@@ -112,6 +114,8 @@ class AppConfig:
             setattr(cfg, name, value)
         cfg.toggle_shortcut = cfg.toggle_shortcut.strip().lower() or default_toggle_shortcut()
         cfg.hold_key = cfg.hold_key.strip().lower() or "f8"
+        if cfg.asr_mode not in ASR_MODES:
+            cfg.asr_mode = "dual"
         cfg.external_llm_url = cfg.external_llm_url.strip().rstrip("/")
         if len(cfg.cleanup_prompt) > MAX_CLEANUP_PROMPT_CHARS or not cfg.cleanup_prompt.strip() or "\x00" in cfg.cleanup_prompt:
             cfg.cleanup_prompt = ""

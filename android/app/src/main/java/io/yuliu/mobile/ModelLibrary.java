@@ -36,7 +36,10 @@ final class ModelLibrary {
         if (app instanceof CustomCardProbe || DEFAULT.equals(id) || builtInSpeech(kind,id)) return id;
         return fallback;
     }
-    boolean dual() { return DEFAULT.equals(prefs.getString(ASR,DEFAULT)) && prefs.getBoolean(DUAL,false); }
+    boolean dual() {
+        // Older installs stored the primary ID but had no explicit dual preference.
+        return DEFAULT.equals(selected(ASR)) && prefs.getBoolean(DUAL,true);
+    }
     private static boolean builtInSpeech(String kind,String id) {
         return ASR.equals(kind) && (DEFAULT.equals(id) || SENSE.equals(id));
     }

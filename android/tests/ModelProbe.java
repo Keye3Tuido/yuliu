@@ -36,6 +36,15 @@ final class ModelProbe {
             try {
                 check(local.prefs.edit().clear().commit(),"test setup");
                 if (action.equals("dual")) {
+                    check(local.dual() && ModelLibrary.OFF.equals(local.selected(ModelLibrary.FIX)),"new defaults");
+                    check(local.prefs.edit().putString(ModelLibrary.ASR,ModelLibrary.DEFAULT).commit(),"old preferences");
+                    check(new ModelLibrary(isolated).dual(),"old default did not adopt dual");
+                    local.select(ModelLibrary.ASR,ModelLibrary.DEFAULT);
+                    local.select(ModelLibrary.FIX,ModelLibrary.OFF);
+                    check(!new ModelLibrary(isolated).dual(),"explicit single lost");
+                    local.selectDual();
+                    check(new ModelLibrary(isolated).dual(),"dual lost");
+                    report.append(" DUAL_DEFAULT_OK");
                     String hidden=ModelLibrary.fresh();
                     local.save(hidden,new JSONObject().put("endpoint","https://example.invalid/v1"));
                     check(local.prefs.edit().putString(ModelLibrary.ASR,hidden).putString(ModelLibrary.FIX,hidden).commit(),"legacy preferences");

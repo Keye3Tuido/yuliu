@@ -34,19 +34,16 @@ from .local_llm import (
 from .main_window import MainWindow
 from .model_cards import (
     active_card, apply_card, card_settings, default_card, download_target_path, downloaded_model_options,
-    new_card_id, normalize_card,
+    ASR_MODES, new_card_id, normalize_card, sensevoice_card,
 )
 from .model_sources import (
-    custom_asr_destination,
     custom_llm_destination,
-    download_custom_asr,
     download_custom_llm,
-    is_default_asr_url,
     is_default_llm_url,
     remote_size,
 )
 from .models import (
-    ASR_MODEL, LLM_MODEL, ModelInstaller, default_asr_download_url,
+    ASR_MODEL, LLM_MODEL, SENSE_MODEL, ModelInstaller, install_sensevoice,
     default_llm_download_url, human_bytes, is_file_ready,
 )
 from .overlay import FloatingOverlay
@@ -54,8 +51,8 @@ from .paths import AppPaths
 from .system import get_system_input
 from .theme import apply_theme
 from .visuals import make_icon
-from .asr import StreamingAsr
-from .asr_service import ServiceAsr
+from .asr import MultiAsr, StreamingAsr
+from .bundled_models import BundleError, bundled_root, prepare_bundled
 
 logger = logging.getLogger("yuliu")
 
@@ -140,6 +137,8 @@ class YuliuApp(QObject):
         self._asr_error = False
         self._asr_token = 0
         self._corrector: LocalChatCorrector | None = None
+        self._preparing = False
+        self._bundle_errors: dict[str, str] = {}
         self._llm_manager = LlamaServerManager(
             self.paths.models_dir, threads=max(2, min(8, (os.cpu_count() or 4)))
         )
@@ -201,8 +200,11 @@ class YuliuApp(QObject):
         self._refresh_devices(notify=False)
         self._refresh_permissions()
         self._init_autostart()
-        self._refresh_asr_source()
-        self._refresh_llm()
+        if bundled_root() is not None:
+            self._prepare_models()
+        else:
+            self._refresh_asr_source()
+            self._refresh_llm()
 
     def _setup_tray(self) -> None:
         if os.environ.get("YULIU_DISABLE_TRAY") == "1" or not QSystemTrayIcon.isSystemTrayAvailable():
@@ -456,98 +458,96 @@ class YuliuApp(QObject):
             self.window.show_notice("自动检查已暂停。授权后请返回语流，或点击“重新检查”。", "info")
 
     # -- ASR model lifecycle --------------------------------------------
-    def _asr_local_dir(self) -> Path | None:
-        raw = self.config.asr_model_path.strip()
-        return Path(raw).expanduser() if raw else None
+    def _prepare_models(self) -> None:
+        if self._preparing or self.controller.state != "idle":
+            return
+        self._preparing = True
+        self._bundle_errors.clear()
+        self.window.set_asr_status("installing", "正在校验内置模型，首次使用会离线解包…")
+        self.window.set_llm_status("starting", "正在准备随包提供的本地修正组件…")
+
+        def prepare(report):
+            try:
+                prepare_bundled(self.paths.models_dir, report)
+            except BundleError as exc:
+                return exc.failures
+            return {}
+
+        self.tasks.run("prepare_models", prepare)
+
+    def _speech_models(self):
+        mode = self.config.asr_mode
+        if mode == "dual":
+            return ASR_MODEL, SENSE_MODEL
+        return (SENSE_MODEL,) if mode == "sensevoice" else (ASR_MODEL,)
 
     def _refresh_asr_source(self) -> None:
+        if self._preparing:
+            return
         self._asr_token += 1
         self.controller.set_asr(None)
         self._asr = None
         self._asr_error = False
-        if self.config.asr_source == "service":
-            if not self.config.asr_service_url.strip():
-                self.window.set_asr_status("error", "已选择识别服务，但还没有填写服务地址。")
-                return
-            self._start_asr_load(service=True)
+        error = next((self._bundle_errors[s.id] for s in self._speech_models() if s.id in self._bundle_errors), None)
+        if error:
+            self.window.set_asr_status("error", error)
             return
-        custom = self._asr_local_dir()
-        if custom is not None:
-            if not custom.is_dir():
-                self.window.set_asr_status("error", f"找不到识别模型目录：{custom}")
-                return
-            self._start_asr_load(model_dir=custom)
+        missing = [s.title for s in self._speech_models() if not s.is_ready(self.paths.models_dir)]
+        if missing:
+            self.window.set_asr_status("missing", "尚未准备好：" + "、".join(missing))
             return
-        url = self.config.asr_download_url.strip() or default_asr_download_url()
-        if not is_default_asr_url(url):
-            dest = custom_asr_destination(url, self.paths.models_dir)
-            if not dest.is_dir():
-                self.window.set_asr_status("missing", "尚未从配置的下载地址获取识别模型。点击下载后会自动使用它。")
-                return
-            self._start_asr_load(model_dir=dest)
-            return
-        if ASR_MODEL.is_ready(self.paths.models_dir):
-            self._start_asr_load()
-        else:
-            self.window.set_asr_status("missing", "尚未安装离线识别模型。点击下载即可在之后完全离线使用。")
+        self._start_asr_load()
 
     def _on_asr_action(self) -> None:
-        if self.tasks.is_running("load_asr") or self.tasks.is_running("install_asr"):
+        if self._preparing or self.tasks.is_running("load_asr") or self.tasks.is_running("install_asr"):
             return
-        if self.config.asr_source == "service":
+        root = self.paths.models_dir
+        models = self._speech_models()
+        if bundled_root() is not None:
+            self._prepare_models()
+            return
+        if all(spec.is_ready(root) for spec in models):
             self._refresh_asr_source()
             return
-        custom = self._asr_local_dir()
-        if custom is not None:
-            self._refresh_asr_source()
-            return
-        url = self.config.asr_download_url.strip() or default_asr_download_url()
-        if is_default_asr_url(url):
-            if ASR_MODEL.is_ready(self.paths.models_dir):
-                self._start_asr_load()
-                return
-        else:
-            dest = custom_asr_destination(url, self.paths.models_dir)
-            if dest.is_dir():
-                self._start_asr_load(model_dir=dest)
-                return
-        default = is_default_asr_url(url)
-        self.window.set_asr_status(
-            "installing",
-            "正在下载并校验离线识别模型…" if default else "正在下载自定义识别模型并检查目录…",
-        )
-        installer = ModelInstaller(self.paths.models_dir)
+        self.window.set_asr_status("installing", "正在准备并校验识别模型…")
+        token = self._asr_token
 
         def work(report):
-            if default:
-                installer.install(ASR_MODEL, progress=report)
-                return True
-            return str(download_custom_asr(url, self.paths.models_dir, progress=report))
+            # Development checkouts do not have a PyInstaller payload.
+            total = sum(m.total_bytes for m in models)
+            offset = 0
+            for spec in models:
+                def progress(done, size, base=offset, weight=spec.total_bytes):
+                    report(base + min(weight, done * weight // max(1, size)), total)
+                if spec is SENSE_MODEL:
+                    install_sensevoice(root, progress=progress)
+                else:
+                    ModelInstaller(root).install(spec, progress=progress)
+                offset += spec.total_bytes
+            return token, True
 
-        token = self._asr_token
+        self.tasks.run("install_asr", work)
 
-        def install_work(report):
-            return token, work(report)
+    def _judge_candidates(self, a: str, b: str) -> str:
+        corrector = self._corrector
+        if not (corrector and self.config.correction_enabled and self.config.llm_source == "local"):
+            return ""
+        return corrector.compare(a, b)
 
-        self.tasks.run("install_asr", install_work)
-
-    def _start_asr_load(self, *, service: bool = False, model_dir: Path | None = None) -> None:
+    def _start_asr_load(self) -> None:
         if self.tasks.is_running("load_asr"):
             return
-        if service:
-            self.window.set_asr_status("loading", "正在连接识别服务并做一次探测请求…")
-            asr = ServiceAsr(
-                self.config.asr_service_url, model=self.config.asr_service_model,
-                api_key=os.environ.get("YULIU_ASR_API_KEY", ""),
-            )
-        else:
-            self.window.set_asr_status("loading", "正在把流式识别模型载入内存并预热…")
-            asr = StreamingAsr(self.paths.models_dir, num_threads=self.config.asr_num_threads, model_dir=model_dir)
-
-        token = self._asr_token
+        mode, token = self.config.asr_mode, self._asr_token
+        threads = self.config.asr_num_threads
+        self.window.set_asr_status("loading", "正在载入并预热所选识别模型…")
 
         def work(report):
             report(0, 2)
+            if mode == "default":
+                asr = StreamingAsr(self.paths.models_dir, num_threads=threads)
+            else:
+                asr = MultiAsr(self.paths.models_dir, mode=mode, num_threads=threads,
+                               judge=self._judge_candidates if mode == "dual" else None)
             asr.load()
             report(1, 2)
             asr.warmup()
@@ -569,7 +569,7 @@ class YuliuApp(QObject):
         if key == UPDATE_KEY:
             self.window.set_update_progress(done, total)
             return
-        if key == "install_asr":
+        if key in ("install_asr", "prepare_models"):
             self.window.set_asr_progress(done, total)
         elif key.startswith("install_llm:"):
             token = self._token_from_key(key)
@@ -592,9 +592,19 @@ class YuliuApp(QObject):
         message = str(payload) if payload is not None else ""
         logger.info("task_finished key=%s ok=%s", key, ok)
         self._refresh_model_windows()
+        if key == "prepare_models":
+            self._preparing = False
+            failures = payload if ok else {s.id: message for s in (ASR_MODEL, SENSE_MODEL, LLM_MODEL)}
+            for key_id, detail in failures.items():
+                self._bundle_errors[key_id] = "内置资源校验失败，请检查磁盘空间或重新安装。" + detail[:140]
+            if self._bundle_errors:
+                self.window.show_notice(next(iter(self._bundle_errors.values())), "error")
+            self._refresh_asr_source()
+            self._refresh_llm()
+            return
         if key == "load_asr":
             token, result = (payload if isinstance(payload, tuple) and len(payload) == 2
-                             else (-1, payload))
+                             else (self._asr_token, payload))
             if token != self._asr_token:
                 logger.info("asr_load_stale token=%s current=%s", token, self._asr_token)
                 QTimer.singleShot(0, self._retry_asr_refresh)
@@ -603,17 +613,15 @@ class YuliuApp(QObject):
                 self._asr = result
                 self._asr_error = False
                 self.controller.set_asr(result)
-                if isinstance(result, ServiceAsr):
-                    self.window.set_asr_status("ready", "识别服务已连接。识别文字仍会实时写入当前输入框。")
-                    self.window.show_notice("识别服务已就绪，可以开始听写了。", "success")
-                elif getattr(result, "model_dir", None):
-                    self.window.set_asr_status("ready", "自定义本地识别模型已载入。中英混说会自动识别，文字会边听边写入。")
-                    self.window.show_notice("本地识别模型已就绪，可以开始听写了。", "success")
-                else:
-                    self.window.set_asr_status(
-                        "ready", "流式模型已载入。中英混说会自动识别，识别文字会边听边写入输入框。"
-                    )
-                    self.window.show_notice("离线识别已就绪，可以开始听写了。", "success")
+                label = {
+                    "default": "X-ASR 已载入，中英听写会实时写入输入框。",
+                    "sensevoice": "SenseVoiceSmall 已载入，结束听写后写入五语识别结果。",
+                    "dual": "双模型已载入，X-ASR 实时输入，SenseVoiceSmall 在结束时复核。",
+                }[self.config.asr_mode]
+                if getattr(result, "degraded", False):
+                    label = "SenseVoiceSmall 不可用，当前仅使用 X-ASR 实时听写。"
+                self.window.set_asr_status("ready", label)
+                self.window.show_notice(label, "warn" if getattr(result, "degraded", False) else "success")
             else:
                 self._asr = None
                 self._asr_error = True
@@ -624,23 +632,13 @@ class YuliuApp(QObject):
             return
         if key == "install_asr":
             token, result = (payload if isinstance(payload, tuple) and len(payload) == 2
-                             else (-1, payload))
+                             else (self._asr_token, payload))
             if token != self._asr_token:
                 logger.info("asr_install_stale token=%s current=%s", token, self._asr_token)
                 return
             if ok:
                 self._asr_error = False
-                if isinstance(result, str) and result:
-                    self.config = replace(self.config, asr_source="local", asr_model_path=result)
-                    self.config = self._sync_active_card_path(self.config, "asr", result)
-                    try:
-                        self.config_store.save(self.config)
-                        self.controller.update_config(self.config)
-                        self.window.mark_settings_saved(self.config)
-                    except OSError as exc:
-                        self.window.set_asr_status("error", "自定义识别模型已下载，但保存配置失败：" + str(exc)[:120])
-                        return
-                self.window.show_notice("识别模型下载完成，正在载入…", "success")
+                self.window.show_notice("识别模型准备完成，正在载入…", "success")
                 self._refresh_asr_source()
             else:
                 self._asr_error = True
@@ -678,7 +676,7 @@ class YuliuApp(QObject):
                 self._corrector = LocalChatCorrector(str(base_url), "yuliu-local", str(api_key))
                 self.controller.set_corrector(self._corrector, ready=True)
                 self.window.set_llm_status(
-                    "ready", "本地修正模型已启动。停顿后的稳定片段会被小幅纠正，超时会保留原文。"
+                    "ready", "本地修正模型已启动。双开或五语模式在听写结束后修正，超时保留原文。"
                 )
                 self.window.show_notice("本地 AI 修正已就绪。", "success")
             else:
@@ -731,6 +729,8 @@ class YuliuApp(QObject):
         return available, message, None
 
     def _refresh_llm(self) -> None:
+        if self._preparing:
+            return
         self._llm_token += 1
         token = self._llm_token
         self._corrector = None
@@ -738,6 +738,10 @@ class YuliuApp(QObject):
         if not self.config.correction_enabled:
             self._stop_llm_async()
             self.window.set_llm_status("disabled", "智能修正已在设置中关闭。识别与实时输入照常工作。")
+            return
+        if LLM_MODEL.id in self._bundle_errors:
+            self._stop_llm_async()
+            self.window.set_llm_status("error", self._bundle_errors[LLM_MODEL.id])
             return
         if self.config.llm_source == "service":
             external = self.config.external_llm_url.strip()
@@ -764,6 +768,14 @@ class YuliuApp(QObject):
         )
 
     def _on_llm_action(self) -> None:
+        if self._preparing:
+            return
+        if bundled_root() is not None:
+            if LLM_MODEL.id in self._bundle_errors or not self._llm_local_ready()[0]:
+                self._prepare_models()
+            else:
+                self._refresh_llm()
+            return
         if self.tasks.is_running("install_llm") or self.tasks.is_running("start_llm"):
             return
         if self.config.llm_source == "service":
@@ -837,10 +849,13 @@ class YuliuApp(QObject):
             window.activateWindow()
 
     def model_window_cards(self, kind: str) -> list[dict]:
-        return [default_card(kind, self.config)]
+        cards = [default_card(kind, self.config)]
+        if kind == "asr":
+            cards.append(sensevoice_card(self.config))
+        return cards
 
     def active_model_card_id(self, kind: str) -> str:
-        return active_card(kind, self.config)["id"]
+        return self.config.asr_mode if kind == "asr" else active_card(kind, self.config)["id"]
 
     def model_window_status(self, kind: str) -> tuple[str, str]:
         if kind == "asr":
@@ -914,6 +929,9 @@ class YuliuApp(QObject):
         self._refresh_model_windows()
 
     def update_model_card(self, kind: str, card: dict) -> None:
+        if kind == "asr" and card.get("id") == "sensevoice":
+            self._save_card_metadata(replace(self.config, sensevoice_settings=card_settings(kind, card)))
+            return
         if card.get("id") == "default":
             cfg = replace(self.config, **{f"{kind}_default_settings": card_settings(kind, card)})
             self._save_card_metadata(cfg)
@@ -947,7 +965,31 @@ class YuliuApp(QObject):
             self._on_settings_saved(cfg)
         self._refresh_model_windows()
 
+    def _can_switch_speech(self) -> bool:
+        if (self.controller.state != "idle" or self._preparing
+                or self.tasks.is_running("install_asr") or self.tasks.is_running("load_asr")):
+            self.window.show_notice("请在模型准备和听写结束后再切换。", "warn")
+            return False
+        return True
+
     def use_model_card(self, kind: str, card_id: str) -> None:
+        if kind == "asr":
+            if card_id not in ASR_MODES or card_id == self.config.asr_mode:
+                return
+            if not self._can_switch_speech():
+                return
+            cfg = replace(self.config, asr_mode=card_id)
+            try:
+                self.config_store.save(cfg)
+            except OSError:
+                self.window.show_notice("无法保存识别模式，请重试。", "error")
+                return
+            self.config = cfg
+            self.controller.update_config(cfg)
+            self.window.set_model_config(cfg)
+            self._refresh_asr_source()
+            self._refresh_model_windows()
+            return
         card = next((c for c in self.model_window_cards(kind) if c.get("id") == card_id), None)
         if card is None:
             return
@@ -984,6 +1026,8 @@ class YuliuApp(QObject):
     def _on_settings_saved(self, cfg: AppConfig) -> None:
         cfg = cfg.with_builtin_models()
         old = self.config
+        if cfg.asr_mode != old.asr_mode and not self._can_switch_speech():
+            return
         autostart_error = ""
         if not self._autostart.supported and cfg.autostart:
             cfg = replace(cfg, autostart=False)
@@ -1015,7 +1059,7 @@ class YuliuApp(QObject):
         else:
             self.window.show_notice("设置已保存。", "success")
         asr_keys = ("asr_source", "asr_model_path", "asr_service_url", "asr_service_model",
-                    "asr_download_url", "asr_num_threads")
+                    "asr_mode", "asr_download_url", "asr_num_threads")
         llm_keys = ("correction_enabled", "llm_source", "llm_model_path", "external_llm_url",
                     "llm_service_model", "llm_download_url")
         if any(getattr(cfg, key) != getattr(old, key) for key in asr_keys):

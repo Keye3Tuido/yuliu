@@ -9,7 +9,7 @@ import re
 
 REPO = "Keye3Tuido/yuliu"
 VERSION = r"(?:0|[1-9][0-9]{0,8})(?:[.](?:0|[1-9][0-9]{0,8})){2}"
-MAX_DESKTOP_SIZE = 512 * 1024 * 1024  # Existing update clients enforce this bound.
+MAX_DESKTOP_SIZE = 1536 * 1024 * 1024  # Match the desktop updater in src/yuliu/updates.py.
 
 
 def asset(directory, batch, platform, arch, name, version, commit, **extra):

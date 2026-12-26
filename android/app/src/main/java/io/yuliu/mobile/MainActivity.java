@@ -265,7 +265,7 @@ public final class MainActivity extends Activity {
             text(card,"当前 · "+library.title(kind),15,ACCENT,true,10);
             boolean dual=speech && library.dual();
             if (speech) {
-                text(card,"默认使用 X-ASR。双开时，X-ASR 实时识别，SenseVoiceSmall 在松手或点按结束时复核。",13,MUTED,false,7);
+                text(card,"默认双开：X-ASR 实时识别，SenseVoiceSmall 在松手或点按结束时复核。也可单独启用任一模型。",13,MUTED,false,7);
                 text(card,"双开占用更多内存。只有启用本机修正，Qwen 才会保守择优。",13,MUTED,false,7);
                 if (!dual) add(card,action(this,"同时启用两张内置卡",v->choose(library::selectDual,true)),10,false);
             } else text(card,"关闭时不做智能修正。启用后会在松手或结束听写时校对一次。",13,MUTED,false,7);
@@ -463,7 +463,7 @@ public final class MainActivity extends Activity {
     private void transfer(String kind,String name) {
         if (!editable()) return;
         String size=kind.equals(ModelLibrary.ASR) ? "约 169 MB" : "约 580 MB";
-        new AlertDialog.Builder(this).setTitle("下载并启用？")
+        new AlertDialog.Builder(this).setTitle(kind.equals(ModelLibrary.ASR) ? "重新下载并保留当前识别模式？" : "下载并启用？")
             .setMessage(name+"\n"+size+"，将逐文件核对 SHA-256。下载时请保持应用在前台。")
             .setPositiveButton("下载",(d,w)->{
                 if (!editable()) return;

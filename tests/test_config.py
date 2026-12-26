@@ -1,7 +1,7 @@
 from pathlib import Path
 
 from yuliu.config import AppConfig, ConfigStore, DEFAULT_CLEANUP_PROMPT, MAX_CLEANUP_PROMPT_CHARS, active_cleanup
-from yuliu.model_cards import active_card, apply_card, default_card, default_download_url
+from yuliu.model_cards import active_card, apply_card, default_card, default_download_url, sensevoice_card
 
 
 def test_cleanup_prompt_defaults_and_multilingual_round_trip(tmp_path):
@@ -124,3 +124,35 @@ def test_builtin_selection_archives_legacy_models_and_ignores_custom_downloads(t
         assert saved.asr_cards == cfg.asr_cards and saved.llm_cards == cfg.llm_cards
         assert active_card("llm", cfg)["id"] != "default"  # Conversion is non-mutating.
         assert saved.with_builtin_models() == saved
+
+
+def test_speech_modes_and_independent_notes_survive_builtin_selection(tmp_path):
+    store = ConfigStore(tmp_path / "speech.json")
+    for mode in ("default", "sensevoice", "dual"):
+        cfg = AppConfig.from_dict({
+            "asr_mode": mode, "asr_source": "service", "asr_service_url": "https://old.invalid",
+            "asr_default_settings": {"description": "实时"},
+            "sensevoice_settings": {"description": "整句", "source": "untrusted", "origin": "service"},
+            "llm_default_settings": {"cleanup_mode": "translate", "translation_target": "日语"},
+        }).with_builtin_models()
+        store.save(cfg)
+        saved = store.load().with_builtin_models()
+        assert saved.asr_mode == mode and saved.asr_card_id == "default"
+        assert saved.asr_source == "local" and saved.asr_cards[0]["origin"] == "service"
+        assert saved.sensevoice_settings == {"description": "整句"}
+        sense = sensevoice_card(saved)
+        assert sense["id"] == "sensevoice" and sense["description"] == "整句"
+        assert sense["built_in"] and sense["origin"] == "local" and "FunAudioLLM" in sense["source"]
+        assert default_card("asr", saved)["description"] == "实时"
+        assert active_cleanup(saved) == ("", "日语")
+
+
+def test_new_legacy_and_invalid_modes_default_to_dual():
+    assert AppConfig().asr_mode == "dual"
+    legacy = AppConfig.from_dict({"asr_card_id": "default", "correction_enabled": False}).with_builtin_models()
+    assert legacy.asr_mode == "dual" and not legacy.correction_enabled
+    for invalid in (None, [], "custom", "service", 1):
+        cfg = AppConfig.from_dict({"asr_mode": invalid, "asr_card_id": "sensevoice",
+                                   "sensevoice_settings": "invalid"}).with_builtin_models()
+        assert cfg.asr_mode == "dual" and cfg.sensevoice_settings == {}
+        assert all(lang in sensevoice_card(cfg)["description"] for lang in ("粤语", "日语", "韩语"))

@@ -69,6 +69,18 @@ def test_url_helpers():
     assert _completion_url("http://127.0.0.1:1234/v1/chat/completions") == "http://127.0.0.1:1234/v1/chat/completions"
 
 
+def test_local_only_choice_uses_bounded_votes():
+    server, captured = _server("B")
+    try:
+        local = LocalChatCorrector(f"http://127.0.0.1:{server.server_port}", "yuliu-local", "private")
+        assert local.compare("你好", "你好。") == "B"
+        assert captured["payload"]["max_tokens"] == 4
+        assert local.compare("<|special|>", "text") == ""
+        assert LocalChatCorrector("https://service.invalid", "remote", "secret").compare("A", "B") == ""
+    finally:
+        server.shutdown()
+
+
 def test_corrector_accepts_safe_edit_and_sends_auth():
     server, captured = _server("我们在做项目汇报。")
     try:

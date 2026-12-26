@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (for example v0.4.0)'
+        description: 'Release tag (for example v0.4.1)'
         required: true
         type: string
       source_commit:
@@ -28,14 +28,54 @@ permissions:
   contents: write
   actions: read
 
+concurrency:
+  group: publish-${{ inputs.tag }}
+  cancel-in-progress: false
+
 jobs:
   publish:
+    if: github.repository_id == '1511673686' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Validate provenance and guard existing releases
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag }}
+          SOURCE_COMMIT: ${{ inputs.source_commit }}
+          DESKTOP_RUN_ID: ${{ inputs.desktop_run_id }}
+          ANDROID_RUN_ID: ${{ inputs.android_run_id }}
+          ANDROID_VERSION_CODE: ${{ inputs.android_version_code }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$ANDROID_VERSION_CODE" =~ ^[1-9][0-9]*$ ]]
+          [[ "$DESKTOP_RUN_ID" =~ ^[0-9]+$ && "$ANDROID_RUN_ID" =~ ^[0-9]+$ ]]
+          test "$SOURCE_COMMIT" = "$GITHUB_SHA" || { echo "Source does not match checked-out main"; exit 1; }
+          python3 scripts/release_preflight.py "$TAG" "$ANDROID_VERSION_CODE" --remote
+          check_run() {
+            local id="$1" expected_name="$2"
+            local run
+            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id")
+            jq -e --arg sha "$SOURCE_COMMIT" --arg name "$expected_name" --arg path ".github/workflows/$3" '
+              .status == "completed" and .conclusion == "success" and .head_sha == $sha and
+              .head_branch == "main" and .event == "workflow_dispatch" and .name == $name and .path == $path
+            ' <<< "$run" >/dev/null || { echo "Invalid build run $id ($expected_name)"; exit 1; }
+          }
+          check_run "$DESKTOP_RUN_ID" 'Build release artifacts' release.yml
+          check_run "$ANDROID_RUN_ID" 'Android signed APK' android-sign.yml
+          echo "Validated $TAG from source $SOURCE_COMMIT and both successful runs."
+
+      - name: Ensure Android verification tools are available
+        run: |
+          if [[ ! -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0"
+          fi
 
       - name: Download Windows artifact from desktop run
         uses: actions/download-artifact@v4
@@ -63,39 +103,6 @@ jobs:
           repository: ${{ github.repository }}
           github-token: ${{ github.token }}
           path: staging/android
-
-      - name: Validate provenance and guard existing releases
-        shell: bash
-        env:
-          TAG: ${{ inputs.tag }}
-          SOURCE_COMMIT: ${{ inputs.source_commit }}
-          DESKTOP_RUN_ID: ${{ inputs.desktop_run_id }}
-          ANDROID_RUN_ID: ${{ inputs.android_run_id }}
-          ANDROID_VERSION_CODE: ${{ inputs.android_version_code }}
-        run: |
-          set -euo pipefail
-          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$ANDROID_VERSION_CODE" =~ ^[1-9][0-9]*$ ]]
-          check_run() {
-            local id="$1" expected_name="$2"
-            test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id" --jq .status)" = completed
-            test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id" --jq .conclusion)" = success
-            test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id" --jq .head_sha)" = "$SOURCE_COMMIT"
-            test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id" --jq .name)" = "$expected_name"
-          }
-          check_run "$DESKTOP_RUN_ID" 'Build release artifacts'
-          check_run "$ANDROID_RUN_ID" 'Android signed APK'
-          gh api "repos/$GITHUB_REPOSITORY/git/commits/$SOURCE_COMMIT" >/dev/null
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "Release already exists: $TAG" >&2
-            exit 1
-          fi
-          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" >/dev/null 2>&1; then
-            echo "Tag already exists: $TAG" >&2
-            exit 1
-          fi
-          echo "Validated $TAG from source $SOURCE_COMMIT and both successful runs."
 
       - name: Verify artifacts and assemble release assets
         shell: bash
@@ -191,26 +198,4 @@ jobs:
           VERSION="${TAG#v}"
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$SOURCE_COMMIT" --draft --title "语流 $TAG" --notes-file "docs/releases/$TAG.md"
           gh release upload "$TAG" "release/Yuliu-Windows-x64.exe" "release/Yuliu-macOS-arm64.zip" "release/Yuliu-Android-v${VERSION}-arm64.zip" "release/platform-versions.json" "release/SHA256SUMS.txt" --repo "$GITHUB_REPOSITORY"
-          python3 - "$TAG" "$VERSION" <<'PY'
-          import hashlib, json, os, pathlib, subprocess, sys
-          tag, version = sys.argv[1], sys.argv[2]
-          expected = {
-              'Yuliu-Windows-x64.exe', 'Yuliu-macOS-arm64.zip',
-              f'Yuliu-Android-v{version}-arm64.zip', 'platform-versions.json', 'SHA256SUMS.txt',
-          }
-          releases = json.loads(subprocess.check_output(['gh', 'api', f'repos/{os.environ["GITHUB_REPOSITORY"]}/releases?per_page=100'], text=True))
-          release = next(r for r in releases if r['tag_name'] == tag)
-          assert release['draft'] is True and release['tag_name'] == tag
-          assets = {a['name']: a for a in release['assets']}
-          assert set(assets) == expected, sorted(assets)
-          for name, asset in sorted(assets.items()):
-              path = pathlib.Path('release') / name
-              digest = hashlib.sha256()
-              with path.open('rb') as f:
-                  for block in iter(lambda: f.read(1024 * 1024), b''):
-                      digest.update(block)
-              assert asset['state'] == 'uploaded' and asset['size'] == path.stat().st_size, name
-              assert asset['digest'] == 'sha256:' + digest.hexdigest(), name
-          print('Draft release verified:', release['html_url'])
-          print('Assets:', ', '.join(sorted(assets)))
-          PY
+          python3 scripts/release_preflight.py "$TAG" "$ANDROID_VERSION_CODE" --verify-draft "$SOURCE_COMMIT"

@@ -18,7 +18,7 @@ if __name__ == "__main__":
 
     from yuliu.app import YuliuApp
     from yuliu.config import AppConfig, ConfigStore, DEFAULT_CLEANUP_PROMPT, active_cleanup
-    from yuliu.model_cards import MODEL_SOURCES, active_card, default_card
+    from yuliu.model_cards import MODEL_SOURCES, active_card, default_card, sensevoice_card
     from yuliu.model_windows import CardEditorDialog, ModelCardsWindow
     from yuliu.models import ASR_MODEL, LLM_MODEL
     from yuliu.paths import AppPaths
@@ -57,10 +57,18 @@ if __name__ == "__main__":
         for hidden in ("添加卡片", "导入模型", "服务地址", "OpenAI", "下载 URL", "设为当前", ".invalid", "old-service"):
             assert hidden not in text, hidden
         if isinstance(window, ModelCardsWindow):
-            assert [w.text() for w in window.findChildren(QPushButton) if w.isVisible()] == ["配置"]
+            buttons = [w.text() for w in window.findChildren(QPushButton) if w.isVisible()]
+            if kind == "asr":
+                assert buttons.count("配置") == 2 and buttons.count("单独启用") == 2
+                assert MODEL_SOURCES["sensevoice"] in text
+            else:
+                assert buttons == ["配置"]
 
     for kind in ("asr", "llm"):
-        assert host.model_window_cards(kind) == [default_card(kind, host.config)]
+        cards = [default_card(kind, host.config)]
+        if kind == "asr":
+            cards.append(sensevoice_card(host.config))
+        assert host.model_window_cards(kind) == cards
         check_ui(host.window, kind)
     asr_window = ModelCardsWindow("asr", host)
     asr_window.show()
@@ -140,13 +148,40 @@ if __name__ == "__main__":
     qt.processEvents()
     check_ui(asr_window, "asr")
     assert not host.tasks.run.called
-
-    # Installation and recovery still use exactly the two pinned manifests.
     host.tasks.is_running.return_value = False
+    host.controller.state = "idle"
+    assert host.config.asr_mode == "dual" and not asr_window.dual_button.isEnabled()
+    host.use_model_card("asr", "sensevoice")
+    assert host.config_store.load().asr_mode == "sensevoice"
+    assert all("SenseVoice" in w.text() for w in (host.window.home_asr_mode, host.window.asr_mode_label, host.window.settings_asr_mode))
+    host.update_model_card("asr", dict(sensevoice_card(host.config), description="会议日语"))
+    assert host.config_store.load().sensevoice_settings["description"] == "会议日语"
+    assert default_card("asr", host.config)["description"] == "普通话"
+    host.controller.state = "listening"
+    host.use_model_card("asr", "default")
+    assert host.config.asr_mode == "sensevoice"
+    host.controller.state = "idle"
+    host.use_model_card("asr", "dual")
+    assert host.config_store.load().asr_mode == "dual"
     host.tasks.run.side_effect = lambda _name, work: work(Mock())
-    with patch("yuliu.app.ModelInstaller") as installer, patch("yuliu.app.runtime_ready", return_value=True):
+    with patch("yuliu.app.install_sensevoice") as sense, patch("yuliu.app.ModelInstaller") as installer, patch("yuliu.app.runtime_ready", return_value=True):
         host._on_asr_action()
         host._on_llm_action()
+        sense.assert_called_once()
         assert [c.args[0] for c in installer.return_value.install.call_args_list] == [ASR_MODEL, LLM_MODEL]
+    host.tasks.run.reset_mock()
+    host.tasks.run.side_effect = None
+    with patch("yuliu.app.bundled_root", return_value=folder):
+        host._bootstrap()
+        assert host._preparing and host.tasks.run.call_args.args[0] == "prepare_models"
+        host._on_asr_action()
+        host._on_llm_action()
+        host.tasks.run.assert_called_once()
+        host._on_task_done("prepare_models", True, {LLM_MODEL.id: "bad digest"})
+        assert host.window._asr_state == "missing" and host.window._llm_state == "error"
+        host._on_llm_action()
+        assert host.tasks.run.call_args.args[0] == "prepare_models"
+        host._on_task_done("prepare_models", False, "disk")
+        assert host.window._asr_state == host.window._llm_state == "error"
     manager.close()
     asr_window.close()

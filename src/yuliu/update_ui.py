@@ -105,6 +105,7 @@ class UpdateManager(QObject):
 
     def _busy(self) -> bool:
         return (self.host.controller.state != "idle" or self.host.tasks.is_running("install_asr")
+                or self.host.tasks.is_running("prepare_models")
                 or self.host.tasks.is_running(f"install_llm:{self.host._llm_token}"))
 
     def install(self) -> None:

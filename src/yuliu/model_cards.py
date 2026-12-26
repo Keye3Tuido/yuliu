@@ -11,11 +11,12 @@ from pathlib import Path
 from typing import Any
 
 from .models import (
-    ASR_MODEL, LLM_MODEL, default_asr_download_url, default_llm_download_url,
+    ASR_MODEL, LLM_MODEL, SENSE_MODEL, default_asr_download_url, default_llm_download_url,
     is_file_ready,
 )
 
 DEFAULT_CARD_ID = "default"
+ASR_MODES = ("default", "sensevoice", "dual")
 ORIGINS = ("local", "download", "service")
 MAX_DESCRIPTION_CHARS = 500
 MAX_CLEANUP_PROMPT_CHARS = 1000
@@ -23,11 +24,14 @@ CLEANUP_MODES = {"raw": "原样输出", "concise": "精简口语", "translate": 
 DEFAULT_LANGUAGE = "中文"
 # Fixed provenance from the bundled manifests, independent of editable notes.
 MODEL_SOURCES = {
+    "sensevoice": "模型来源：FunAudioLLM/SenseVoiceSmall（阿里巴巴 FunASR）\n"
+                  "sherpa-onnx INT8 版：k2-fsa/sherpa-onnx（2024-07-17）",
     "asr": "模型来源：Gilgamesh-J/X-ASR\nsherpa-onnx INT8 版：lorneluo/sherpa-onnx-x-asr-480ms-"
            "streaming-zipformer-transducer-zh-en-punct-int8-2026-06-05",
     "llm": "模型来源：Qwen/Qwen3.5-0.8B\nGGUF 量化：bartowski/Qwen_Qwen3.5-0.8B-GGUF · Q4_K_M",
 }
 DEFAULT_DESCRIPTIONS = {
+    "sensevoice": "支持普通话、英语、粤语、日语和韩语。结束听写时整句识别，不提供实时预览。",
     "asr": "支持中文（普通话）和英语。粤语、日语和韩语的识别效果不保证。",
     "llm": "Qwen3.5 0.8B 支持中、英、日、韩等多语言文本，不扩展语音识别语言。翻译质量因语言而异。",
 }
@@ -109,6 +113,17 @@ def default_card(kind: str, cfg: Any = None) -> dict[str, Any]:
         "id": DEFAULT_CARD_ID,
         "name": default_model_title(kind),
         "source": MODEL_SOURCES[kind],
+        "origin": "local", "path": "", "url": "", "service_model": "",
+        "built_in": True, **settings,
+    }
+
+
+def sensevoice_card(cfg: Any = None) -> dict[str, Any]:
+    settings = card_settings("asr", {"description": DEFAULT_DESCRIPTIONS["sensevoice"],
+                                     **getattr(cfg, "sensevoice_settings", {})})
+    return {
+        "id": "sensevoice", "name": SENSE_MODEL.title,
+        "source": MODEL_SOURCES["sensevoice"],
         "origin": "local", "path": "", "url": "", "service_model": "",
         "built_in": True, **settings,
     }

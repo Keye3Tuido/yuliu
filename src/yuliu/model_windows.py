@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
 from .config import DEFAULT_CLEANUP_PROMPT
 from .model_cards import (
     CLEANUP_MODES, DEFAULT_LANGUAGE, MAX_CLEANUP_PROMPT_CHARS, MAX_DESCRIPTION_CHARS,
-    MODEL_SOURCES, default_card, valid_translation_target,
+    default_card, valid_translation_target,
 )
 from .theme import set_inline_status
 from .visuals import make_icon
@@ -44,6 +44,11 @@ def _kind_name(kind: str) -> str:
     return "识别" if kind == "asr" else "本地纠错"
 
 
+def _is_builtin(kind: str, card: dict) -> bool:
+    allowed = ("default", "sensevoice") if kind == "asr" else ("default",)
+    return card.get("built_in") is True and card.get("id") in allowed
+
+
 class CardEditorDialog(QDialog):
     """Edit a built-in model’s notes and, for local correction, its template."""
 
@@ -51,7 +56,7 @@ class CardEditorDialog(QDialog):
                  options: list[dict] | None = None):
         super().__init__(parent)
         self.kind = kind
-        self.original = dict(card) if card and card.get("id") == "default" else default_card(kind)
+        self.original = dict(card) if card and _is_builtin(kind, card) else default_card(kind)
         self._result: dict | None = None
         self.setObjectName("root")
         self.setModal(True)
@@ -71,7 +76,7 @@ class CardEditorDialog(QDialog):
         self.scroll.setWidget(host)
         outer.addWidget(self.scroll, 1)
         self.body.addWidget(_label(self.original["name"], "cardTitle", wrap=True))
-        self.body.addWidget(_label(MODEL_SOURCES[kind], "muted", wrap=True))
+        self.body.addWidget(_label(self.original["source"], "muted", wrap=True))
         self._build_card_settings(self.original)
         self.body.addStretch(1)
 
@@ -214,7 +219,7 @@ class ModelCardsWindow(QWidget):
         self.setObjectName("root")
         self.setWindowTitle("语流 · " + ("语音识别模型" if kind == "asr" else "本地纠错模型"))
         self.setWindowIcon(make_icon())
-        self.resize(760, 510)
+        self.resize(760, 660 if kind == "asr" else 510)
         self.setMinimumSize(580, 400)
 
         outer = _vbox((28, 24, 28, 20), 12)
@@ -223,9 +228,15 @@ class ModelCardsWindow(QWidget):
         title_col = _vbox(spacing=2)
         title_col.addWidget(_label("语音识别模型" if kind == "asr" else "本地纠错模型", "pageTitle"))
         title_col.addWidget(_label(
-            "使用内置模型将语音实时转为文字。" if kind == "asr" else
+            "默认双开：X-ASR 实时识别，SenseVoiceSmall 在听写结束时复核。双开占用更多内存，"
+            "启用本地 AI 修正后，Qwen 才会对照两份结果。" if kind == "asr" else
             "在本机校对识别结果。点击“配置”选择整理模板或翻译目标。", "pageSub", wrap=True))
         top.addLayout(title_col, 1)
+        if kind == "asr":
+            self.dual_button = QPushButton("同时启用")
+            self.dual_button.setObjectName("primaryButton")
+            self.dual_button.clicked.connect(lambda: self._use_mode("dual"))
+            top.addWidget(self.dual_button)
         outer.addLayout(top)
 
         self.status_label = _label("", "muted", wrap=True)
@@ -260,6 +271,10 @@ class ModelCardsWindow(QWidget):
                 self.app.update_model_card(self.kind, updated)
                 self.refresh()
 
+    def _use_mode(self, mode: str) -> None:
+        self.app.use_model_card("asr", mode)
+        self.refresh()
+
     def _clear_cards(self) -> None:
         while self.cards_layout.count():
             item = self.cards_layout.takeAt(0)
@@ -271,13 +286,17 @@ class ModelCardsWindow(QWidget):
     def refresh(self) -> None:
         try:
             cards = self.app.model_window_cards(self.kind)
+            active = self.app.active_model_card_id(self.kind)
         except Exception as exc:
             self.status_label.setText("读取卡片失败：" + str(exc)[:160])
             return
         self._clear_cards()
+        if self.kind == "asr":
+            self.dual_button.setEnabled(active != "dual")
+            self.dual_button.setText("已同时启用" if active == "dual" else "同时启用")
         for card in cards:
-            if card.get("id") == "default":
-                self.cards_layout.addWidget(self._card_widget(card))
+            if _is_builtin(self.kind, card):
+                self.cards_layout.addWidget(self._card_widget(card, active))
         self.cards_layout.addStretch(1)
         try:
             state, message = self.app.model_window_status(self.kind)
@@ -285,7 +304,7 @@ class ModelCardsWindow(QWidget):
             state, message = "", ""
         self.status_label.setText("当前状态：" + (message or state or "尚未检查"))
 
-    def _card_widget(self, card: dict) -> QFrame:
+    def _card_widget(self, card: dict, active: str) -> QFrame:
         frame = QFrame()
         frame.setObjectName("card")
         box = _vbox((18, 15, 18, 14), 7)
@@ -294,11 +313,18 @@ class ModelCardsWindow(QWidget):
         top.addWidget(_label(card.get("name") or "未命名卡片", "cardTitle"), 1)
         badge = QLabel()
         badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        set_inline_status(badge, "内置模型", "good")
+        role = "内置模型"
+        if self.kind == "asr":
+            if active == "dual":
+                role = "双开 · 实时识别" if card["id"] == "default" else "双开 · 收尾复核"
+            elif active == card["id"]:
+                role = "使用中"
+        selected = active in (card["id"], "dual")
+        set_inline_status(badge, role, "good" if selected else "neutral")
         top.addWidget(badge)
         box.addLayout(top)
 
-        box.addWidget(_label(MODEL_SOURCES[self.kind], "muted", wrap=True))
+        box.addWidget(_label(card["source"], "muted", wrap=True))
         if card.get("description"):
             box.addWidget(_label("模型描述：" + card["description"], "muted", wrap=True))
         if self.kind == "llm":
@@ -314,6 +340,13 @@ class ModelCardsWindow(QWidget):
         edit.setCursor(Qt.CursorShape.PointingHandCursor)
         edit.clicked.connect(lambda _=False, c=card: self._edit_card(c))
         row.addWidget(edit)
+        if self.kind == "asr":
+            use = QPushButton("单独启用")
+            use.setAccessibleName("单独启用 " + card["name"])
+            use.setObjectName("secondaryButton")
+            use.setEnabled(active != card["id"])
+            use.clicked.connect(lambda _=False, mode=card["id"]: self._use_mode(mode))
+            row.addWidget(use)
         row.addStretch(1)
         box.addLayout(row)
         return frame

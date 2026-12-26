@@ -63,7 +63,7 @@ final class ModelFiles {
             try {
                 job.install(name,url,local,official);
                 if (job.speech) new android.os.Handler(android.os.Looper.getMainLooper()).post(()->DictationService.modelFailed=false);
-                progress="已校验并启用 · "+name;
+                progress=(job.speech && official ? "已校验，识别模式不变 · " : "已校验并启用 · ")+name;
             }
             catch (Exception | LinkageError e) {
                 String reason=e instanceof Problem ? e.getMessage() : job.bundled
@@ -150,7 +150,8 @@ final class ModelFiles {
             } else if (!stage.renameTo(destination)) throw new Problem("无法保存模型");
             if (!official) lib.save(id, new JSONObject().put("kind",kind).put("name",name).put("origin",local==null?"下载":"本地导入")
                     .put("hashes",new JSONObject(hashes)).put("bytes",count));
-            lib.select(kind,id); return id;
+            if (!speech || !official) lib.select(kind,id);
+            return id;
         } finally { disconnect(); clean(stage); }
     }
     private InputStream open(String url) throws IOException {

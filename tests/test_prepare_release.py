@@ -45,6 +45,22 @@ def test_staged_assets_produce_legacy_checksums_and_independent_versions(tmp_pat
     )
 
 
+@pytest.mark.parametrize("platform, arch, name", [("macos", "arm64", NAMES[0]), ("windows", "x64", NAMES[1])])
+def test_desktop_bundle_size_limit(tmp_path, monkeypatch, platform, arch, name):
+    monkeypatch.syspath_prepend(str(SCRIPT.parent))
+    import prepare_release
+
+    assert prepare_release.MAX_DESKTOP_SIZE == 1536 * 1024 * 1024
+    # Scale the limit down to exercise real file hashing at the boundary.
+    monkeypatch.setattr(prepare_release, "MAX_DESKTOP_SIZE", 8)
+    args = (tmp_path, "v0.4.0", platform, arch, name, "0.4.0", "a" * 40)
+    (tmp_path / name).write_bytes(b"12345678")
+    assert prepare_release.asset(*args)["size"] == 8
+    (tmp_path / name).write_bytes(b"123456789")
+    with pytest.raises(ValueError, match="unsupported asset size"):
+        prepare_release.asset(*args)
+
+
 @pytest.mark.parametrize("missing, options", [
     (True, {}),
     (False, {"batch": "../v0.4.0"}),

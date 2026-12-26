@@ -9,6 +9,8 @@ import hashlib
 import os
 import re
 import shutil
+import tarfile
+import tempfile
 import threading
 import time
 import urllib.error
@@ -16,7 +18,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Iterable
+from typing import BinaryIO, Callable, Iterable
 
 ProgressFn = Callable[[int, int], None]
 
@@ -113,6 +115,26 @@ ASR_MODEL = ModelSpec(
         ModelFile("asr/x-asr-480ms-zh-en-punct/encoder.int8.onnx", 155278641,
                   "908596dcc137a73b95be908ca55e88caa1b3dbbe8027c171615f4b0609c5eb1e",
                   _mirrored_urls(_ASR_REPO, "encoder.int8.onnx")),
+    ),
+)
+
+_SENSE_PACK = "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17"
+_SENSE_ARCHIVE = ModelFile(
+    f"{_SENSE_PACK}.tar.bz2", 163002883,
+    "7d1efa2138a65b0b488df37f8b89e3d91a60676e416f515b952358d83dfd347e",
+    (f"https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/{_SENSE_PACK}.tar.bz2",),
+)
+SENSE_MODEL = ModelSpec(
+    id="sensevoice-small-int8-2024-07-17",
+    title="SenseVoiceSmall · 五语识别",
+    description="支持普通话、英语、粤语、日语和韩语，结束后输出整句。",
+    license="FunASR Model License v1.1",
+    homepage="https://huggingface.co/FunAudioLLM/SenseVoiceSmall",
+    files=(
+        ModelFile("asr/sensevoice/model.int8.onnx", 239233841,
+                  "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51", ()),
+        ModelFile("asr/sensevoice/tokens.txt", 315894,
+                  "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc", ()),
     ),
 )
 
@@ -283,6 +305,59 @@ def fetch_file(
         except OSError:
             pass
     shutil.rmtree(parts, ignore_errors=True)
+    if progress is not None:
+        progress(total, total)
+
+
+def verified_file(root: Path, item: ModelFile) -> bool:
+    path = root / item.path
+    return is_file_ready(path, item.size) and sha256_file(path) == item.sha256
+
+
+def write_verified(root: Path, item: ModelFile, source: BinaryIO) -> None:
+    """Publish only complete, pinned content, even if the source changes mid-copy."""
+    dest = root / item.path
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    digest = hashlib.sha256()
+    out = tempfile.NamedTemporaryFile(dir=dest.parent, delete=False)
+    tmp = Path(out.name)
+    try:
+        with out:
+            while block := source.read(1024 * 1024):
+                if out.tell() + len(block) > item.size:
+                    raise DownloadError(f"文件过大：{item.path}")
+                digest.update(block)
+                out.write(block)
+            if out.tell() != item.size or digest.hexdigest() != item.sha256:
+                raise DownloadError(f"文件校验失败：{item.path}")
+        os.replace(tmp, dest)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def install_sensevoice(root: Path, progress: ProgressFn | None = None) -> None:
+    """Install from an explicit local directory or the official, pinned tarball."""
+    supplied = os.getenv("YULIU_SENSEVOICE_DIR")
+    try:
+        missing = [item for item in SENSE_MODEL.files if not verified_file(root, item)]
+        total = SENSE_MODEL.total_bytes if supplied or not missing else _SENSE_ARCHIVE.size
+        if supplied:
+            for item in missing:
+                with (Path(supplied) / item.name).open("rb") as source:
+                    write_verified(root, item, source)
+        elif missing:
+            with tempfile.TemporaryDirectory() as work:
+                fetch_file(_SENSE_ARCHIVE, Path(work), progress=progress,
+                           chunk_bytes=_SENSE_ARCHIVE.size)
+                with tarfile.open(Path(work) / _SENSE_ARCHIVE.path, "r:bz2") as archive:
+                    for item in missing:
+                        member = archive.getmember(f"{_SENSE_PACK}/{item.name}")
+                        if not member.isfile() or member.size != item.size:
+                            raise DownloadError(f"归档成员无效：{item.name}")
+                        with archive.extractfile(member) as source:
+                            write_verified(root, item, source)
+    except (OSError, EOFError, KeyError, tarfile.TarError, DownloadError) as exc:
+        raise DownloadError(f"安装 SenseVoiceSmall 失败：{exc}") from exc
     if progress is not None:
         progress(total, total)
 

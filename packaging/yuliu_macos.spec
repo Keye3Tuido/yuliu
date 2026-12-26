@@ -11,6 +11,8 @@ from PyInstaller.utils.hooks import collect_all, collect_submodules
 SPEC_DIR = Path(SPECPATH).resolve()
 ROOT = SPEC_DIR.parent
 sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT))
+from scripts.bundle_models import model_datas
 from yuliu import MACOS_VERSION
 
 # Build updates off to the side; PyInstaller otherwise deletes the existing bundle.
@@ -19,7 +21,7 @@ if (Path(DISTPATH) / "Yuliu.app").exists():
 if os.environ.get("YULIU_CODESIGN_IDENTITY"):
     os.environ["PYINSTALLER_STRICT_BUNDLE_CODESIGN_ERROR"] = "1"
 
-datas = []
+datas = model_datas()
 binaries = []
 hiddenimports = []
 for package in ("sherpa_onnx", "sounddevice"):

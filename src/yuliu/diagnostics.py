@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 from . import __version__
-from .models import ASR_MODEL, LLM_MODEL, human_bytes, model_status
+from .models import ASR_MODEL, LLM_MODEL, SENSE_MODEL, human_bytes, model_status
 
 
 def device_summary() -> list[dict[str, object]]:
@@ -25,6 +25,7 @@ def device_summary() -> list[dict[str, object]]:
 def collect(paths) -> dict[str, object]:
     from .local_llm import llm_available, runtime_spec
     asr_ready, asr_missing = model_status(ASR_MODEL, paths.models_dir)
+    sense_ready, sense_missing = model_status(SENSE_MODEL, paths.models_dir)
     llm_ready, _ = llm_available(paths.models_dir)
     elevated = None
     try:
@@ -48,6 +49,7 @@ def collect(paths) -> dict[str, object]:
             "missing_bytes": asr_missing,
             "license": ASR_MODEL.license,
         },
+        "sensevoice": {"ready_by_size": sense_ready, "missing_bytes": sense_missing},
         "llm": {
             "model_id": LLM_MODEL.id,
             "model_title": LLM_MODEL.title,
@@ -79,6 +81,10 @@ def format_text(data: dict[str, object]) -> str:
         f"输入权限: " + ("正常" if permission["ok"] else str(permission["message"])),
         f"输入设备: {len(devices)} 个",
     ]
+    if "sensevoice" in data:
+        sense = data["sensevoice"]
+        lines.insert(4, f"五语识别: {SENSE_MODEL.title} — " + ("已安装（按文件大小）" if sense["ready_by_size"]
+                        else f"缺 {human_bytes(sense['missing_bytes'])}"))
     if elevated is not None:
         permission_text = (
             "管理员（已提权）" if elevated

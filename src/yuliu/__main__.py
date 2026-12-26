@@ -34,6 +34,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--list-devices", action="store_true", help="列出可用的音频输入设备")
     parser.add_argument("--diagnose", action="store_true", help="显示模型、权限与设备的只读诊断")
     parser.add_argument("--transcribe", type=Path, metavar="WAV", help="离线转写一个 WAV 文件（诊断用）")
+    parser.add_argument("--asr-mode", choices=("default", "sensevoice", "dual"), help="指定转写模式，未指定时沿用桌面设置")
     parser.add_argument("--benchmark", type=Path, metavar="WAV", help="测量一个 WAV 的流式识别耗时并输出 JSON")
     parser.add_argument("--realtime", action="store_true", help="配合 --transcribe/--benchmark 模拟实时喂音频")
     parser.add_argument("--models-dir", type=Path, default=None, help="覆盖默认模型目录")
@@ -51,38 +52,40 @@ def _paths(models_override):
 
 
 def _run_transcribe(args) -> int:
-    from .asr import AsrUnavailable, StreamingAsr, read_wav_16k
-    from .paths import AppPaths
+    import queue
+    import threading
+    from .asr import AsrUnavailable, MultiAsr, StreamingAsr, read_wav_16k
+    from .bundled_models import prepare_bundled
+    from .config import ConfigStore
     paths = _paths(args.models_dir)
-    asr = StreamingAsr(paths.models_dir, num_threads=2)
+    mode = args.asr_mode or ConfigStore(paths.config_file).load().asr_mode
     try:
         samples = read_wav_16k(args.transcribe)
+        prepare_bundled(paths.models_dir)
+        asr = StreamingAsr(paths.models_dir) if mode == "default" else MultiAsr(paths.models_dir, mode=mode)
         asr.load()
-        if args.realtime:
-            stream = asr.recognizer.create_stream()
-            last = ""
-            started = time.perf_counter()
-            for i in range(0, len(samples), 1600):
-                stream.accept_waveform(16000, samples[i:i + 1600])
-                while asr.recognizer.is_ready(stream):
-                    asr.recognizer.decode_stream(stream)
-                text = asr.recognizer.get_result(stream).strip()
-                if text != last:
-                    last = text
-                    print(text, flush=True)
-                # Keep the simulated audio clock close to real time.
-                target = (i + 1600) / 16000.0
-                delay = target - (time.perf_counter() - started)
-                if delay > 0:
-                    time.sleep(delay)
-            import numpy as np
-            stream.accept_waveform(16000, np.zeros(3840, dtype=np.float32))
-            stream.input_finished()
-            while asr.recognizer.is_ready(stream):
-                asr.recognizer.decode_stream(stream)
-            print(asr.recognizer.get_result(stream).strip())
-        else:
+        if not args.realtime:
             print(asr.transcribe_samples(samples, feed_blocks=True))
+            return 0
+        audio, sentinel, cancel = queue.Queue(), object(), threading.Event()
+        finished = threading.Event()
+
+        def output(event):
+            print(event.text, flush=True)
+            if event.final:
+                finished.set()
+
+        worker = asr.start_worker(generation=1, audio_queue=audio, sentinel=sentinel,
+                                  cancel_event=cancel, on_event=output)
+        started = time.perf_counter()
+        for i in range(0, len(samples), 1600):
+            audio.put(samples[i:i + 1600])
+            time.sleep(max(0, started + min(i + 1600, len(samples)) / 16000 - time.perf_counter()))
+        audio.put(sentinel)
+        worker.join(18)
+        if not finished.is_set():
+            cancel.set()
+            raise AsrUnavailable("等待最终转写失败")
         return 0
     except AsrUnavailable as exc:
         print(f"无法转写：{exc}", file=sys.stderr)
@@ -95,6 +98,8 @@ def _run_transcribe(args) -> int:
 def _run_benchmark(args) -> int:
     from .asr import StreamingAsr, read_wav_16k
     paths = _paths(args.models_dir)
+    from .bundled_models import prepare_bundled
+    prepare_bundled(paths.models_dir)
     asr = StreamingAsr(paths.models_dir, num_threads=2)
     started = time.perf_counter()
     asr.load()
@@ -164,6 +169,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     from .paths import AppPaths
+    if args.asr_mode and args.transcribe is None:
+        parser.error("--asr-mode 需要配合 --transcribe")
     if args.realtime and args.transcribe is None and args.benchmark is None:
         parser.error("--realtime 需要配合 --transcribe 或 --benchmark")
     if args.background and any(value is not None for value in (args.transcribe, args.benchmark)):

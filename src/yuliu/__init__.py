@@ -2,6 +2,6 @@
 
 import sys
 
-MACOS_VERSION = "0.4.0"
-WINDOWS_VERSION = "0.4.0"
+MACOS_VERSION = "0.4.1"
+WINDOWS_VERSION = "0.4.1"
 __version__ = WINDOWS_VERSION if sys.platform == "win32" else MACOS_VERSION

@@ -8,10 +8,10 @@
 全局快捷键 (pynput) ──┐
 托盘 / 模型安装任务 ──┼──> DictationController（Qt 主线程，状态机）
 麦克风 PortAudio 回调 ─> 100 ms float32 队列 ─> AsrWorker 线程
-                                           │ sherpa-onnx 在线 Zipformer
+                                           │ X-ASR 流式 + SenseVoiceSmall 分段
                                            ▼
                            TranscriptState（已定前缀 / 尾部 / 修订映射）
-                              │ 原文立刻显示            │ 稳定片段异步修正
+                              │ 原文立刻显示            │ 双开收尾修正
                               ▼                        ▼
                     compute_edit 最小差异      LocalChatCorrector（线程池）
                               │                        │ HTTP 127.0.0.1
@@ -62,6 +62,7 @@
 ### 3.1 流式识别
 
 - 模型为 X-ASR-zh-en 480 ms 流式 Zipformer transducer，int8 encoder/joiner，自带标点与英文大小写，中英混说，Apache-2.0。由 `sherpa_onnx.OnlineRecognizer.from_transducer` 加载，`model_type="zipformer2"`，greedy 解码，端点检测关闭。
+- `asr_mode` 缺省为 `dual`。`sensevoice` 单开只输出最终结果，`default` 单开沿用 X-ASR 实时识别。双开时五语分支按静音分段，最长 20 秒，最多三片在途；复核超时或解码失败保留实时结果。仅低风险标点差异可交本机 Qwen 交换顺序判断，双开或五语单开仅对收尾结果发起整理。
 - 音频来自 `sounddevice.InputStream`：优先 16 kHz、单声道、float32、100 ms 块；设备拒绝 16 kHz 时用其原生采样率并在回调里线性重采样到 16 kHz。
 - 部分结果：worker 在识别文本变化时发出 `AsrEvent`，经 `_AsrBridge` 的 Qt 信号排队到主线程；当前完整结果成为 `raw`。
 - 最终结果：停止时先关闭音频流，然后把哨兵对象排在音频队列已有块之后；worker 处理完队列，再按 100 ms 步进补 1.5 秒尾静音（`FINAL_DRAIN_SECONDS`），每步尽量解码，有新文本就作为部分结果发出，最后 `input_finished()` 并发出 `final=True`。如果 4.0 秒内没有 final，控制器才把当前 raw 当作最终文本继续收尾。收尾期间重复按切换键不再强制跳过；若继续输入、点击或焦点离开，控制器只停止向目标输入框写入，不会中止收尾，已排队/在途的最终修正继续完成并更新预览。
@@ -147,15 +148,16 @@
 | 组件 | 默认 | 来源 / 校验 | 大小 | 许可 |
 | --- | --- | --- | --- | --- |
 | ASR | X-ASR 480 ms int8 punct | 4 个文件，SHA-256 固定在 models.py；优先 hf-mirror.com，回退 huggingface.co | ≈161.4 MB | Apache-2.0 |
+| 五语 ASR | SenseVoiceSmall INT8 | 2024-07-17 原版模型与词表 | ≈228 MiB | FunASR Model License v1.1 |
 | LLM | Qwen3.5 0.8B Instruct GGUF（以 models.py 为准） | GGUF 单文件，SHA-256 固定 | 约 553 MB | Apache-2.0 |
 | 运行时 | llama.cpp b13710 | 官方 release 压缩包，SHA-256 固定；Windows x64 与 macOS arm64 | 26.5 / 17.1 MB | MIT |
 
-模型文件不在 Git 仓库中。用户点击“下载”时，ModelInstaller 用 HTTP Range 按 4 MiB 分块并发下载，完整分块可断点续传；拼装后计算 SHA-256，失配即删除临时文件。按固定大小判断“已安装”，只有安装/验证才全量哈希。Qwen 的 SHA 与发布方 LFS 元数据一致，ASR 三个大文件的摘要与镜像的 LFS 元数据一致、源码固定记录。
+Git 不存权重。打包脚本按固定长度及 SHA-256 校验七个模型文件和运行时归档。桌面启动在后台验证缓存，仅缺失或损坏时从随包资源原子恢复。源码环境可单独下载。
 
 运行时隔离：
 
 - llama-server 只绑定 127.0.0.1 的随机空闲端口，每次启动生成随机 24 字节 API key；没有 Bearer 的请求不能调用模型；CORS 限制为 localhost；关闭 Web UI 与日志。
-- 默认本地模型运行时不联网。应用仅在显式动作中联网：模型/运行时下载（默认或自定义 URL）、选择服务地址后的识别/修正请求与健康检查、点击外部链接。
+- 本地听写不依赖外网。正式版自动更新可在设置中关闭。旧服务卡不参与识别与修正。
 - 无遥测、账号或崩溃上报。
 - 日志写 `<home>/logs/yuliu.log`（1 MB × 3 滚动），只含状态、任务键、耗时和错误类型，不含 raw/display/candidate 等转写正文；session_finished 摘要移除 text。
 - 配置只保存快捷键、麦克风索引、修正偏好、模型来源/下载 URL 与服务 URL；API key 只从环境变量读取，不保存；不保存录音、转写历史。
