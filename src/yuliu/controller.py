@@ -11,7 +11,7 @@ from PySide6.QtCore import QObject, QTimer, Signal, Slot
 
 from . import audio as audio_module
 from .audio import MicrophoneCapture, device_available
-from .config import AppConfig
+from .config import AppConfig, active_cleanup
 from .editing import MAX_BACKSPACES_PER_UPDATE, compute_edit
 from .hotkeys import HotkeyManager
 from .system.base import CaretInfo, SystemInput
@@ -215,9 +215,12 @@ class DictationController(QObject):
         now = time.monotonic()
         self._generation += 1
         generation = self._generation
+        cleanup, target_language = active_cleanup(self.config)
         self._transcript = TranscriptState(
             stable_hold_ms=self.config.stable_hold_ms,
             min_correction_chars=self.config.min_correction_chars,
+            cleanup_prompt=cleanup,
+            translation_target=target_language,
         )
         self._generation_started = now
         self._inserted = ""

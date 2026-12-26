@@ -66,11 +66,11 @@ QPushButton#ghostButton {
 QPushButton#ghostButton:hover { color: @TEXT@; background: #132238; }
 QPushButton:disabled { background: #172235; color: #60718A; border: 1px solid #26364E; }
 QPushButton#linkButton { background: transparent; border: none; color: @ACCENT@; padding: 4px 0; text-align: left; }
-QLineEdit, QComboBox {
+QLineEdit, QPlainTextEdit, QComboBox {
     background: @INSET@; color: @TEXT@; border: 1px solid #283A56; border-radius: 9px;
     padding: 9px 12px; selection-background-color: #2D7F9B; selection-color: white; min-height: 18px;
 }
-QLineEdit:focus, QComboBox:focus { border: 1px solid @ACCENT@; }
+QLineEdit:focus, QPlainTextEdit:focus, QComboBox:focus { border: 1px solid @ACCENT@; }
 QLineEdit:disabled, QComboBox:disabled { color: #6C7D95; background: #0D1727; }
 QComboBox::drop-down { border: none; width: 26px; }
 QComboBox QAbstractItemView { background: #111D30; color: @TEXT@; border: 1px solid #29405E; selection-background-color: #1C3A58; outline: 0; padding: 4px; }

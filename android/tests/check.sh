@@ -19,6 +19,7 @@ import hashlib, sys, zipfile, json
 from pathlib import Path
 sys.path.insert(0, str(Path("src").resolve()))
 from yuliu.models import ASR_MODEL, LLM_MODEL
+from android.build import SENSEVOICE_FILES
 
 expected = {Path(m.path).name: m.sha256 for m in ASR_MODEL.files}
 with zipfile.ZipFile(sys.argv[1]) as apk:
@@ -27,7 +28,18 @@ with zipfile.ZipFile(sys.argv[1]) as apk:
         raise SystemExit("Duplicate APK entries or test audio in app")
     desktop = Path("assets/icon.png").read_bytes()
     assert any(x.endswith("/voice_icon.png") and apk.read(x) == desktop for x in names)
-    assert not any(n.endswith(".gguf") for n in names)
+    assert [n for n in names if n.endswith(".gguf")] == ["assets/" + LLM_MODEL.files[0].name]
+    for notice in ("models-Apache-2.0.txt", "models-NOTICE.txt", "SenseVoice-MODEL_LICENSE.md"):
+        assert apk.read("assets/" + notice) == (Path("android/licenses") / notice).read_bytes()
+    prefix = "assets/sensevoice/"
+    assert set(n for n in names if n.startswith(prefix)) == {prefix + n for n in (*SENSEVOICE_FILES, "model.sha256")}
+    assert sorted(apk.read(prefix + "model.sha256").decode().splitlines()) == sorted(
+        f"{sha} {name}" for name, (_, sha) in SENSEVOICE_FILES.items())
+    for name, (size, sha) in SENSEVOICE_FILES.items():
+        info = apk.getinfo(prefix + name)
+        assert info.file_size == size and info.compress_type == zipfile.ZIP_DEFLATED
+        with apk.open(info) as stream:
+            assert hashlib.file_digest(stream, "sha256").hexdigest() == sha
     assert "lib/arm64-v8a/libcorrector.so" in names and apk.read("assets/llama-LICENSE.txt")
     models=json.loads(apk.read("assets/models.json"))
     for kind,model in (("speech",ASR_MODEL),("fix",LLM_MODEL)):
@@ -36,11 +48,14 @@ with zipfile.ZipFile(sys.argv[1]) as apk:
     rows = apk.read("assets/model.sha256").decode("utf-8").splitlines()
     if sorted(rows) != sorted(f"{sha} {name}" for name, sha in expected.items()):
         raise SystemExit("Bundled model manifest differs from the current checkout")
-    for name, sha in expected.items():
+    for asset in (*ASR_MODEL.files, *LLM_MODEL.files):
+        name, sha = asset.name, asset.sha256
+        info = apk.getinfo("assets/" + name)
+        assert info.file_size == asset.size and info.compress_type == zipfile.ZIP_DEFLATED, name
         with apk.open("assets/" + name) as stream:
             if hashlib.file_digest(stream, "sha256").hexdigest() != sha:
                 raise SystemExit("Wrong packaged model: " + name)
-print("PASS: signed application, local inference and both model manifests match the current checkout")
+print("PASS: signed application, local inference, three model manifests, seven compressed weights and licenses")
 PY
 OUT="$ROOT/build/yuliu-android/check"
 mkdir -p "$OUT"
@@ -67,9 +82,17 @@ PLAT="$SDK/platforms/android-35/android.jar"
 cd "$OUT"
 WORK=$(mktemp -d "$PWD/testrun.XXXXXXXX")
 mkdir -p "$WORK/classes" "$WORK/dex"
-javac --release 11 -encoding UTF-8 -cp "$PLAT" -d "$WORK/classes" "$SRC"/*.java "$T/PressTest.java" "$T/InputTest.java" "$T/Smoke.java" "$T/ModelProbe.java"
+javac --release 11 -encoding UTF-8 -cp "$PLAT" -d "$WORK/classes" "$SRC"/*.java "$T/PressTest.java" "$T/InputTest.java" "$T/ProofreadPromptTest.java" "$T/Smoke.java" "$T/ModelProbe.java"
 java -ea -cp "$WORK/classes" io.yuliu.mobile.PressTest
 java -ea -cp "$WORK/classes:$PLAT" io.yuliu.mobile.InputTest
+java -ea -cp "$WORK/classes" io.yuliu.mobile.ProofreadPromptTest
+javac --release 11 -encoding UTF-8 -cp "$WORK/classes" -d "$WORK/classes" "$T/ModelStateTest.java" "$T/ModelDownloadTest.java" "$T/ModelCardSettingsTest.java" "$T/PadGestureTest.java" "$T/PadBoundsTest.java" "$T/DualTest.java"
+java -ea -cp "$WORK/classes" io.yuliu.mobile.PadGestureTest
+java -ea -cp "$WORK/classes" io.yuliu.mobile.PadBoundsTest
+java -ea -cp "$WORK/classes" io.yuliu.mobile.DualTest
+java -ea -cp "$WORK/classes" io.yuliu.mobile.ModelCardSettingsTest
+java -ea -cp "$WORK/classes" io.yuliu.mobile.ModelStateTest
+java -ea -cp "$WORK/classes" io.yuliu.mobile.ModelDownloadTest
 cd "$WORK"
 d8 --lib "$PLAT" --min-api 29 --output dex classes/io/yuliu/mobile/Smoke*.class classes/io/yuliu/mobile/ModelProbe*.class
 aapt2 link -I "$PLAT" --manifest "$T/AndroidManifest.xml" -A ../assets -o smoke.apk

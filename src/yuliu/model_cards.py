@@ -17,6 +17,46 @@ from .models import (
 
 DEFAULT_CARD_ID = "default"
 ORIGINS = ("local", "download", "service")
+MAX_DESCRIPTION_CHARS = 500
+MAX_CLEANUP_PROMPT_CHARS = 1000
+CLEANUP_MODES = {"raw": "原样输出", "concise": "精简口语", "translate": "翻译", "custom": "自定义"}
+DEFAULT_LANGUAGE = "中文"
+# Fixed provenance from the bundled manifests, independent of editable notes.
+MODEL_SOURCES = {
+    "asr": "模型来源：Gilgamesh-J/X-ASR\nsherpa-onnx INT8 版：lorneluo/sherpa-onnx-x-asr-480ms-"
+           "streaming-zipformer-transducer-zh-en-punct-int8-2026-06-05",
+    "llm": "模型来源：Qwen/Qwen3.5-0.8B\nGGUF 量化：bartowski/Qwen_Qwen3.5-0.8B-GGUF · Q4_K_M",
+}
+DEFAULT_DESCRIPTIONS = {
+    "asr": "支持中文（普通话）和英语。粤语、日语和韩语的识别效果不保证。",
+    "llm": "Qwen3.5 0.8B 支持中、英、日、韩等多语言文本，不扩展语音识别语言。翻译质量因语言而异。",
+}
+
+
+def valid_translation_target(value: object) -> bool:
+    return (isinstance(value, str) and 1 <= len(value) <= 40 and value[0].isalpha()
+            and all(ch.isalpha() or ch in " -" for ch in value))
+
+
+def card_settings(kind: str, raw: dict) -> dict[str, str]:
+    """Only user-editable metadata, never connection or installed model fields."""
+    settings = {"description": _text(raw.get("description"), MAX_DESCRIPTION_CHARS)}
+    if kind == "llm":
+        mode = raw.get("cleanup_mode")
+        prompt = raw.get("cleanup_prompt", "")
+        if not isinstance(prompt, str) or len(prompt) > MAX_CLEANUP_PROMPT_CHARS or "\x00" in prompt:
+            prompt = ""
+        language = raw.get("translation_target", DEFAULT_LANGUAGE)
+        if not isinstance(mode, str) or mode not in CLEANUP_MODES:
+            mode = "raw"
+        if not valid_translation_target(language):
+            language = DEFAULT_LANGUAGE
+            if mode == "translate":
+                mode = "raw"
+        if mode == "custom" and not prompt.strip():
+            mode = "raw"
+        settings.update(cleanup_mode=mode, cleanup_prompt=prompt, translation_target=language)
+    return settings
 
 
 def default_download_url(kind: str) -> str:
@@ -62,12 +102,15 @@ def _is_default_download(kind: str, url: str) -> bool:
     return is_default_asr_url(url) if kind == "asr" else is_default_llm_url(url)
 
 
-def default_card(kind: str) -> dict[str, Any]:
+def default_card(kind: str, cfg: Any = None) -> dict[str, Any]:
+    overrides = getattr(cfg, f"{kind}_default_settings", {})
+    settings = card_settings(kind, {"description": DEFAULT_DESCRIPTIONS[kind], **overrides})
     return {
         "id": DEFAULT_CARD_ID,
-        "name": "默认" + ("识别模型" if kind == "asr" else "本地修正模型"),
+        "name": default_model_title(kind),
+        "source": MODEL_SOURCES[kind],
         "origin": "local", "path": "", "url": "", "service_model": "",
-        "built_in": True,
+        "built_in": True, **settings,
     }
 
 
@@ -103,6 +146,7 @@ def normalize_card(kind: str, raw: object) -> dict[str, Any] | None:
     return {
         "id": card_id, "name": name, "origin": origin, "path": path,
         "url": url, "service_model": model, "built_in": False,
+        **card_settings(kind, raw),
     }
 
 
@@ -137,7 +181,7 @@ def active_card(kind: str, cfg: Any) -> dict[str, Any]:
     for card in _cards(cfg, kind):
         if card.get("id") == cid:
             return card
-    return default_card(kind)
+    return default_card(kind, cfg)
 
 
 def _replaces(cfg: Any, **changes: Any) -> Any:

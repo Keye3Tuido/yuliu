@@ -7,11 +7,12 @@
 | 组件 | 用途 | 许可 | 来源 |
 | --- | --- | --- | --- |
 | X-ASR-zh-en（480 ms streaming Zipformer transducer，int8，带标点） | 离线流式中英识别 | Apache-2.0 | 上游 https://github.com/Gilgamesh-J/X-ASR；官方 sherpa-onnx asr-models 发布包；按文件镜像用于 Range 下载，SHA-256 固定在 src/yuliu/models.py |
+| SenseVoiceSmall（仅 Android，2024-07-17 INT8） | 普通话、英语、粤语、日语、韩语整句识别 | [FunASR Model License v1.1](../android/licenses/SenseVoice-MODEL_LICENSE.md) | [FunAudioLLM / FunASR, Alibaba Group](https://huggingface.co/FunAudioLLM/SenseVoiceSmall) · [sherpa-onnx 转换来源](https://k2-fsa.github.io/sherpa/onnx/sense-voice/pretrained.html) |
 | sherpa-onnx 2.0.4 | ASR 推理运行时（PyPI wheel） | Apache-2.0 | https://github.com/k2-fsa/sherpa-onnx |
-| Qwen3.5 0.8B Instruct GGUF Q4_K_M（bartowski 量化） | 离线保守纠错 | Apache-2.0 | https://huggingface.co/bartowski/Qwen_Qwen3.5-0.8B-GGUF；基座 Qwen/Qwen3.5-0.8B-Instruct |
+| Qwen3.5 0.8B Instruct GGUF Q4_K_M（bartowski 量化） | 离线保守纠错 | Apache-2.0 | https://huggingface.co/bartowski/Qwen_Qwen3.5-0.8B-GGUF；基座 Qwen/Qwen3.5-0.8B |
 | llama.cpp b13710（Windows x64 CPU 与 macOS arm64 官方二进制） | 本机 llama-server 推理 | MIT | https://github.com/ggml-org/llama.cpp/releases/tag/b13710；压缩包内附带的 LLVM/OpenMP 等第三方许可文件随包保留 |
 
-模型权重不随 Git 仓库分发。用户主动下载时，ModelInstaller 会校验固定 SHA-256；模型升级必须同时更新目录中的版本、大小、摘要和本表。模型名称与许可以各上游仓库当前版本为准。
+模型权重不随 Git 仓库分发。Android 0.4.0 APK 压缩内置三套权重，附[模型来源](../android/licenses/models-NOTICE.txt)、[五语模型许可](../android/licenses/SenseVoice-MODEL_LICENSE.md)与 [Apache-2.0](../android/licenses/models-Apache-2.0.txt)。桌面用户主动下载时，ModelInstaller 会校验固定 SHA-256；模型升级必须同时更新目录中的版本、大小、摘要和本表。模型名称与许可以各上游仓库当前版本为准。
 
 ## Python 与系统依赖（运行/构建）
 
@@ -36,4 +37,4 @@
 
 ## 用户自定义模型
 
-模型页允许用户填写第三方模型或服务的 URL。此类模型不随语流分发，也不在仓库的许可清单内；下载、选择或连接它们时，许可证与数据处理条款由用户与模型/服务提供方确认。自定义 URL 的下载只验证 HTTP 成功和 Content-Length，未绑定默认模型的固定 SHA-256。
+当前客户端隐藏自定义服务和模型入口，不再使用旧服务。此前通过第三方下载或自行导入的模型不随语流分发。

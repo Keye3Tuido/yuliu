@@ -19,6 +19,7 @@ public final class DictationService extends Service {
     private static final String CHANNEL = "dictation";
     // Application and service share a process. Read and notify only on the main thread.
     static DictationService active;
+    static boolean starting, modelFailed;
     static String status = IDLE;
     static Runnable refresh;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -27,6 +28,8 @@ public final class DictationService extends Service {
     private final Press press = new Press();
     private final Runnable limit = () -> act(press.end(false));
     private FloatingPad pad;
+    private LiveCaption caption;
+    private long session;
     private Engines model;
     private Utterance current;
     private EditorSession destination;
@@ -37,6 +40,11 @@ public final class DictationService extends Service {
     };
 
     static void update() { if (refresh != null) refresh.run(); }
+    static void editorChanged() {
+        if (active!=null && active.pad!=null) active.pad.fit();
+    }
+    void padMoved() { if (caption!=null && pad!=null) caption.place(pad.anchor()); }
+    private void clearCaption() { if (caption!=null) { caption.hide(); caption=null; } }
     static boolean canRecord(Context c) {
         return c.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
                 && Settings.canDrawOverlays(c);
@@ -45,6 +53,7 @@ public final class DictationService extends Service {
     @Override public IBinder onBind(Intent intent) { return null; }
 
     @Override public int onStartCommand(Intent intent, int flags, int id) {
+        starting=false;
         String action = intent == null ? STOP : intent.getAction();
         if (STOP.equals(action)) shutdown(IDLE);
         else if (CANCEL.equals(action)) cancel();
@@ -62,18 +71,27 @@ public final class DictationService extends Service {
             // Android 14 checks while-in-use permission at creation. Start from visible UI.
             startForeground(ID, notice("准备模型"), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
             if (ModelFiles.running!=null) { shutdown("请先等模型准备完成"); return; }
-            active = this; status = "准备模型…";
+            active = this; modelFailed=false; status = "正在加载语音识别模型，请稍候…";
             registerReceiver(screen, new IntentFilter(Intent.ACTION_SCREEN_OFF)); registered = true;
             pad = new FloatingPad(this); render();
             engineThread.execute(() -> {
                 try {
-                    model = new Engines(this);
+                    model = new Engines(this,stage->main.post(()->{
+                        if (!closing) { status=stage; render(); }
+                    }));
                     main.post(() -> {
                         if (closing) return;
-                        loaded = true; status = model.fallback ? "修正不可用 · 使用识别原文" : "已待命 · 麦克风关闭"; render();
+                        loaded = true;
+                        status = model.secondaryFailed ? "五语模型不可用 · 使用 X-ASR"
+                                : model.fallback ? "修正不可用 · 使用识别原文" : "已待命 · 麦克风关闭";
+                        render();
                     });
                 } catch (Exception | LinkageError e) {
-                    main.post(() -> shutdown("模型加载失败，请检查所选文件或服务配置"));
+                    main.post(() -> {
+                        if (closing) return;
+                        modelFailed=true;
+                        shutdown("识别模型未准备好，请检查存储空间或在「模型与修正」切换模型");
+                    });
                 }
             });
         } catch (RuntimeException e) { shutdown("无法开启待命，请从应用前台检查授权后重试"); }
@@ -110,11 +128,18 @@ public final class DictationService extends Service {
             }
             abandoned = false;
             status = "正在开麦…";
+            long id=++session;
             Utterance u = new Utterance(new Utterance.Listener() {
                 public void ready() { main.post(() -> {
-                    if (!closing && press.recording()) { status = "正在听写"; render(); }
+                    if (id==session && !closing && press.recording()) { status = "正在听写"; render(); }
                 }); }
-                public void finished(String result, String error) { main.post(() -> complete(result, error)); }
+                public void level(float value) { main.post(()->{
+                    if (id==session && !closing && press.recording()) pad.level(value);
+                }); }
+                public void preview(String text) { main.post(()->showPartial(id,text)); }
+                public void finished(String result, String error) { main.post(() -> {
+                    if (id==session) complete(result,error);
+                }); }
             });
             current = u;
             mic.execute(u::capture);
@@ -123,11 +148,22 @@ public final class DictationService extends Service {
         } else {
             main.removeCallbacks(limit);
             abandoned = action == Press.Action.CANCEL;
-            if (abandoned) destination.cancel();
+            if (abandoned) { clearCaption(); destination.cancel(); }
             current.end(abandoned);
             status = abandoned ? "已取消" : "正在收尾…";
         }
         render();
+    }
+
+    private void showPartial(long id,String text) {
+        if (id!=session || closing || abandoned || current==null || destination==null) return;
+        if (locked() || !canRecord(this)) { cancel(); return; }
+        try {
+            if (destination.preview(text)) { clearCaption(); return; }
+            if (abandoned || closing) return;
+            if (caption==null) caption=new LiveCaption(pad.anchor());
+            caption.show(pad.anchor(),text);
+        } catch (RuntimeException unavailable) { cancel(); }
     }
 
     private boolean locked() { return getSystemService(KeyguardManager.class).isKeyguardLocked(); }
@@ -141,6 +177,7 @@ public final class DictationService extends Service {
 
     private void complete(String text, String error) {
         if (closing) return;
+        clearCaption();
         main.removeCallbacks(limit);
         press.end(true);
         current = null;
@@ -150,10 +187,11 @@ public final class DictationService extends Service {
             if (abandoned) status = "已取消";
             else if (!error.isEmpty()) status = error;
             else if (text.isEmpty()) status = "没有听清，请重试";
-            else if (locked() || !canRecord(this) || !target.send(text)) status = "输入框不可用，本段未写入";
-            else status = model.fallback ? "修正未通过，已写入识别原文" : "待命";
+            else if (locked() || !canRecord(this) || !target.send(text)) status = "未确认最终写入，输入框可能保留预览";
+            else if (model.secondaryFailed) status = "五语复核不可用 · 使用 X-ASR";
+            else status = model.fallback ? "修正未通过 · 使用识别原文" : "待命";
         } catch (RuntimeException unavailable) {
-            status = "输入框不可用，本段未写入";
+            status = "未确认最终写入，输入框可能保留预览";
         } finally {
             target.cancel();
         }
@@ -161,12 +199,21 @@ public final class DictationService extends Service {
     }
 
     boolean isLoaded() { return loaded; }
+    HomeState homeState() {
+        if (!loaded) return HomeState.LOADING;
+        if (press.recording()) return HomeState.LISTENING;
+        return current==null ? HomeState.READY : HomeState.FINISHING;
+    }
     boolean listening() { return press.recording(); }
-    void down(long t) { if (loaded && (current == null || press.recording())) act(press.press(t)); }
+    void down(long t) {
+        if (!loaded) { Toast.makeText(this,"模型还没准备好。"+status,Toast.LENGTH_SHORT).show(); return; }
+        if (current == null || press.recording()) act(press.press(t));
+    }
     void up(long t) { act(press.release(t)); }
     void click() { down(SystemClock.uptimeMillis()); up(SystemClock.uptimeMillis()); }
     void cancel() {
         if (current == null) return;
+        clearCaption();
         if (press.recording()) act(press.end(true));
         else {
             abandoned = true;
@@ -178,7 +225,8 @@ public final class DictationService extends Service {
     private void render() {
         if (closing || pad == null) return;
         pad.show(!loaded || (current != null && !press.recording()), press.recording(),
-                status.equals("正在听写"), status.contains("输入框") || status.contains("没有听清"));
+                status.equals("正在听写"), status.contains("输入框") || status.contains("没有听清")
+                        || status.contains("失败") || status.contains("麦克风不可用") || status.contains("无法启动麦克风"));
         update();
         if (!status.equals(lastNotice)) {
             lastNotice = status;
@@ -197,6 +245,7 @@ public final class DictationService extends Service {
         if (current!=null) current.end(true);
         if (destination != null) destination.cancel();
         if (registered) unregisterReceiver(screen);
+        clearCaption();
         if (pad!=null) pad.close();
         mic.shutdown();
         engineThread.execute(() -> { if (model!=null) { model.close();model=null; } });

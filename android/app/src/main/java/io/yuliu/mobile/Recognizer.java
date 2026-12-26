@@ -4,6 +4,8 @@ import android.content.res.AssetManager;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.security.*;
+import java.util.Arrays;
+import java.util.HashSet;
 
 /** One model on the engine executor. No audio or transcriptions on disk. */
 final class Recognizer implements AutoCloseable {
@@ -13,19 +15,26 @@ final class Recognizer implements AutoCloseable {
     private static native void clear(long handle, boolean destroy);
 
     Recognizer(AssetManager assets, File dir) throws IOException, GeneralSecurityException {
+        unpack(assets, dir, "", "encoder.int8.onnx", "decoder.onnx", "joiner.int8.onnx", "tokens.txt");
+        start(dir);
+    }
+
+    static void unpack(AssetManager assets, File dir, String prefix, String... names)
+            throws IOException, GeneralSecurityException {
         if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("无法创建模型目录");
+        HashSet<String> missing = new HashSet<>(Arrays.asList(names));
         byte[] buffer = new byte[131072];
         try (BufferedReader reader = new BufferedReader(new InputStreamReader(
-                assets.open("model.sha256"), StandardCharsets.UTF_8))) {
+                assets.open(prefix + "model.sha256"), StandardCharsets.UTF_8))) {
             for (String row; (row = reader.readLine()) != null; ) {
                 String[] info = row.split(" ");
-                if (info.length != 2 || !info[1].matches("[a-z0-9_.]+") || info[1].startsWith("."))
+                if (info.length != 2 || !info[0].matches("[0-9a-fA-F]{64}") || !missing.remove(info[1]))
                     throw new IOException("模型清单无效");
                 File to = new File(dir, info[1]);
                 if (to.isFile() && valid(to, info[0], buffer)) continue;
                 File tmp = new File(dir, info[1] + ".part");
                 try {
-                    try (InputStream in = assets.open(info[1]); OutputStream out = new FileOutputStream(tmp)) {
+                    try (InputStream in = assets.open(prefix + info[1]); OutputStream out = new FileOutputStream(tmp)) {
                         for (int n; (n = in.read(buffer)) != -1; ) out.write(buffer, 0, n);
                     }
                     if (!valid(tmp, info[0], buffer) || !tmp.renameTo(to))
@@ -33,7 +42,7 @@ final class Recognizer implements AutoCloseable {
                 } finally { if (tmp.exists()) tmp.delete(); }
             }
         }
-        start(dir);
+        if (!missing.isEmpty()) throw new IOException("模型清单不完整");
     }
 
     Recognizer(File dir) throws IOException { start(dir); }

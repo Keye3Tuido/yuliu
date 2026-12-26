@@ -149,6 +149,8 @@ class CorrectionRequest:
     context: str
     final: bool
     created_at: float
+    cleanup_prompt: str = ""
+    translation_target: str = ""
 
 
 @dataclass
@@ -171,10 +173,13 @@ class TranscriptState:
     still be replaced by newer ASR results.
     """
 
-    def __init__(self, *, stable_hold_ms: int = 180, min_correction_chars: int = 6, context_chars: int = 80):
+    def __init__(self, *, stable_hold_ms: int = 180, min_correction_chars: int = 6,
+                 context_chars: int = 80, cleanup_prompt: str = "", translation_target: str = ""):
         self.stable_hold_ms = stable_hold_ms
         self.min_correction_chars = min_correction_chars
         self.context_chars = context_chars
+        self._cleanup_prompt = cleanup_prompt
+        self._translation_target = translation_target
         self.raw = ""
         self.stable_len = 0
         self.corrected_len = 0
@@ -248,7 +253,7 @@ class TranscriptState:
 
     # -- correction requests --------------------------------------------
     def next_request(self, generation: int, now: float, *, final: bool = False) -> CorrectionRequest | None:
-        if self.in_flight is not None:
+        if self.in_flight is not None or (not final and (self._cleanup_prompt or self._translation_target)):
             return None
         if final:
             self.mark_final()
@@ -281,6 +286,8 @@ class TranscriptState:
             context=self.corrected[-self.context_chars:],
             final=bool(final),
             created_at=now,
+            cleanup_prompt=self._cleanup_prompt,
+            translation_target=self._translation_target,
         )
         self._next_id += 1
         self.in_flight = request

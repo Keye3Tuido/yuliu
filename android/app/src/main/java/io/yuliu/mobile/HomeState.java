@@ -1,0 +1,32 @@
+package io.yuliu.mobile;
+
+/** A selected model is not a running recognizer. Only READY permits the ready message. */
+enum HomeState {
+    TRANSFER("模型尚未准备好", "请等待底部任务完成，或取消任务后重试。", "模型准备中…"),
+    MISSING("缺少语音识别模型", "请在「模型与修正」中切换内置识别模型后重试。", "前往模型与修正"),
+    INPUT("设置直接输入", "请先开启直接输入，或切换到语流输入法。", "设置直接输入"),
+    OVERLAY("需要悬浮窗权限", "允许语流在其他应用上显示听写图标。", "允许悬浮窗"),
+    AUDIO("需要麦克风权限", "请允许语流在听写时使用麦克风。", "允许麦克风"),
+    STARTING("正在启动悬浮听写", "正在准备识别模型，请稍候。", "正在启动…"),
+    LOADING("模型准备中", "加载完成后才能使用悬浮图标。", "停止准备"),
+    FAILED("识别模型未能加载", "请检查存储空间，或在「模型与修正」切换识别模型后重试。", "重试加载模型"),
+    IDLE("悬浮听写未开启", "开启后将加载识别模型。首次使用会自动解压内置文件。", "开启悬浮听写"),
+    READY("已就绪，可以听写", "点选输入框，再轻点或按住悬浮图标。", "关闭待命"),
+    LISTENING("正在听写", "结束后将文字写入当前输入框。", "关闭待命"),
+    FINISHING("正在收尾", "本段处理完成后可再次听写。", "关闭待命");
+
+    final String title, help, action;
+    HomeState(String title,String help,String action) { this.title=title; this.help=help; this.action=action; }
+
+    static HomeState resolve(boolean transfer,boolean starting,boolean direct,boolean overlay,boolean mic,
+                             boolean available,boolean failed,HomeState service) {
+        if (transfer) return TRANSFER;
+        if (starting) return STARTING;
+        if (!available && service==null) return MISSING;
+        if (!direct) return INPUT;
+        if (!overlay) return OVERLAY;
+        if (!mic) return AUDIO;
+        if (service!=null) return service;
+        return failed ? FAILED : IDLE;
+    }
+}

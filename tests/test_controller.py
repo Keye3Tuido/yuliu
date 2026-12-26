@@ -3,13 +3,14 @@ import queue
 import sys
 import threading
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 from PySide6.QtCore import QCoreApplication
 
 from yuliu.asr import AsrEvent
-from yuliu.config import AppConfig
+from yuliu.config import AppConfig, DEFAULT_CLEANUP_PROMPT
 from yuliu.controller import DictationController, FINALIZING, IDLE, LISTENING
 from yuliu.system.base import CaretInfo
 from yuliu.system.macos import MacInput
@@ -393,6 +394,51 @@ def test_final_correction_is_applied_after_stop(env):
     controller._on_tick()
     assert "在做" in inp.text
     assert controller.state == IDLE
+
+
+@pytest.mark.parametrize("accepted", [True, False])
+def test_cleanup_runs_once_on_stop_with_raw_fallback(env, accepted):
+    controller, inp, _, _, clock, *_ = env
+    controller.update_config(replace(controller.config, cleanup_enabled=True))
+    corrector = FakeCorrector()
+    corrector.mutate = lambda _: ("下午三点开会。", accepted, "test", True, "")
+    controller.set_corrector(corrector)
+    start(controller)
+    generation = controller._generation
+    text = "那个，下午三点开会。"
+    controller._on_asr_update(generation, text, False)
+    clock.advance(0.2)
+    controller._on_tick()
+    assert inp.text == text and controller._pending_future is None
+    controller.request_toggle()
+    controller._on_asr_update(generation, text, True)
+    assert wait_until(lambda: controller._pending_future is not None and controller._pending_future.done())
+    controller._on_tick()
+    assert controller.state == IDLE and len(corrector.calls) == 1
+    request = corrector.calls[0]
+    assert request.final and request.fragment == text and request.cleanup_prompt == DEFAULT_CLEANUP_PROMPT
+    assert inp.text == ("下午三点开会。" if accepted else text)
+
+
+def test_translation_uses_snapshot_and_replaces_only_on_final(env, monkeypatch):
+    controller, inp, _, _, clock, *_ = env
+    monkeypatch.setattr("yuliu.controller.active_cleanup", lambda cfg: ("", "中文"))
+    corrector = FakeCorrector()
+    corrector.mutate = lambda _: ("请关门。", True, "ok", True, "")
+    controller.set_corrector(corrector)
+    start(controller)
+    monkeypatch.setattr("yuliu.controller.active_cleanup", lambda cfg: ("", "English"))
+    gen, text = controller._generation, "Please close the door."
+    controller._on_asr_update(gen, text, False)
+    clock.advance(0.25)
+    controller._on_tick()
+    assert inp.text == text and not corrector.calls
+    controller.request_toggle()
+    controller._on_asr_update(gen, text, True)
+    assert wait_until(lambda: controller._pending_future is not None and controller._pending_future.done())
+    controller._on_tick()
+    assert inp.text == "请关门。" and len(corrector.calls) == 1
+    assert corrector.calls[0].translation_target == "中文" and not corrector.calls[0].cleanup_prompt
 
 
 def test_local_correction_finishes_after_stop_when_user_activity_arrives(env):

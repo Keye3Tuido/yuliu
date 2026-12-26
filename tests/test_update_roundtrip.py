@@ -59,12 +59,21 @@ def stage_and_restart(root):
             '/usr/bin/open -n "$target"', launcher)
         assert "/usr/bin/open" not in install.MAC_SWAP
     data = (root / name).read_bytes()
-    release = api.Release(__version__, name, len(data), hashlib.sha256(data).hexdigest())
+    release = api.Release(__version__, name, len(data), hashlib.sha256(data).hexdigest(), "v" + __version__)
     assets = [dict(name=n, state="uploaded", digest="sha256:" + release.sha256, size=len(data),
                    browser_download_url=release.url.replace(name, n)) for n in (name, api.SUMS)]
     metadata = dict(draft=False, prerelease=False, tag_name="v" + release.version, assets=assets)
-    files = {api.LATEST: json.dumps(metadata).encode(), release.url: data,
-             assets[1]["browser_download_url"]: f"{release.sha256}  {name}".encode()}
+    files = {release.url: data, assets[1]["browser_download_url"]: f"{release.sha256}  {name}".encode()}
+    platform_id, arch = ("macos", "arm64") if name == api.MAC else ("windows", "x64")
+    entry = dict(platform=platform_id, arch=arch, version=release.version, name=name, size=len(data),
+                 sha256=release.sha256, url=release.url)
+    inventory = dict(schema=1, kind="release-inventory", batch=release.tag, platforms=[entry])
+    raw = json.dumps(inventory).encode()
+    manifest_url = release.url.replace(name, api.INVENTORY)
+    assets.append(dict(name=api.INVENTORY, state="uploaded", digest="sha256:" + hashlib.sha256(raw).hexdigest(),
+                       size=len(raw), browser_download_url=manifest_url))
+    files[manifest_url] = raw
+    files[api.LATEST] = json.dumps(metadata).encode()
     api.__version__ = "0.0.1"
     api._get = lambda url: io.BytesIO(files[url])
     host = SimpleNamespace(config=SimpleNamespace(auto_update=True), window=Mock(), tray=None)

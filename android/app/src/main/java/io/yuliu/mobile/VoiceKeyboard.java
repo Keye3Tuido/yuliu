@@ -14,16 +14,29 @@ public final class VoiceKeyboard extends InputMethodService {
     @Override public void onStartInput(EditorInfo info, boolean restarting) {
         super.onStartInput(info, restarting);
         InputConnection input = getCurrentInputConnection();
-        session = EditorSession.start(input != null && Editors.allowed(info) ? text ->
-                input == getCurrentInputConnection() && getCurrentInputStarted()
-                && Editors.allowed(getCurrentInputEditorInfo()) && input.commitText(text, 1)
-                : null, Editors::lost);
+        if (input == null || !Editors.allowed(info)) session = EditorSession.start(null, Editors::lost);
+        else session = EditorSession.start(new Editors.LiveWriter() {
+            private boolean current() {
+                return input == getCurrentInputConnection() && getCurrentInputStarted()
+                        && Editors.writable(VoiceKeyboard.this, info, getCurrentInputEditorInfo());
+            }
+            @Override public boolean compose(String text) { return current() && input.setComposingText(text, 1); }
+            @Override public boolean submit(String text) { return current() && input.commitText(text, 1); }
+            @Override public boolean finishOtherComposition() { return current() && input.finishComposingText(); }
+        }, Editors::lost, info.initialSelStart, info.initialSelEnd, true);
+        DictationService.editorChanged();
+    }
+
+    @Override public void onUpdateSelection(int oldStart, int oldEnd, int start, int end, int cs, int ce) {
+        super.onUpdateSelection(oldStart, oldEnd, start, end, cs, ce);
+        if (session != null) session.selection(oldStart, oldEnd, start, end, cs, ce);
     }
 
     @Override public void onFinishInput() {
         if (session != null) session.finish();
         session = null;
         super.onFinishInput();
+        DictationService.editorChanged();
     }
 
     @Override public View onCreateInputView() {

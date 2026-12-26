@@ -21,13 +21,33 @@ public final class DirectInput extends AccessibilityService {
         return new InputMethod(this) {
             @Override public void onStartInput(EditorInfo info, boolean restarting) {
                 super.onStartInput(info, restarting);
-                session = EditorSession.start(Editors.allowed(info) ? text -> {
-                    AccessibilityInputConnection input = getCurrentInputConnection();
-                    if (input == null || !getCurrentInputStarted()
-                            || !Editors.allowed(getCurrentInputEditorInfo())) return false;
-                    input.commitText(text, 1, null);
-                    return true;
-                } : null, Editors::lost);
+                if (!Editors.allowed(info) || getCurrentInputConnection() == null) {
+                    session = EditorSession.start(null, Editors::lost);
+                } else session = EditorSession.start(new Editors.LiveWriter() {
+                    private AccessibilityInputConnection current() {
+                        // The framework returns a fresh connection wrapper for each request.
+                        return getCurrentInputStarted() && Editors.writable(DirectInput.this, info, getCurrentInputEditorInfo())
+                                ? getCurrentInputConnection() : null;
+                    }
+                    @Override public boolean submit(String text) {
+                        AccessibilityInputConnection input = current();
+                        if (input == null) return false;
+                        input.commitText(text, 1, null);
+                        return true;
+                    }
+                    @Override public boolean select(int start, int end) {
+                        AccessibilityInputConnection input = current();
+                        if (input == null) return false;
+                        input.setSelection(start, end);
+                        return true;
+                    }
+                }, Editors::lost, info.initialSelStart, info.initialSelEnd, false);
+                DictationService.editorChanged();
+            }
+
+            @Override public void onUpdateSelection(int oldStart, int oldEnd, int start, int end, int cs, int ce) {
+                super.onUpdateSelection(oldStart, oldEnd, start, end, cs, ce);
+                if (session != null) session.selection(oldStart, oldEnd, start, end, cs, ce);
             }
 
             @Override public void onFinishInput() {
@@ -40,6 +60,7 @@ public final class DirectInput extends AccessibilityService {
     private void leave() {
         if (session != null) session.finish();
         session = null;
+        DictationService.editorChanged();
     }
     @Override public boolean onUnbind(Intent intent) {
         leave(); connected = false;

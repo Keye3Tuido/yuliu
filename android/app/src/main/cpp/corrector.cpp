@@ -13,6 +13,7 @@ using Clock = std::chrono::steady_clock;
 struct Engine {
     llama_model * model = nullptr;
     llama_context * ctx = nullptr;
+    bool organizing = false;
     std::atomic<bool> stopped{false};
     Clock::time_point until;
     ~Engine() { if (ctx) llama_free(ctx); if (model) llama_model_free(model); }
@@ -24,11 +25,12 @@ static bool expired(void * opaque) {
 
 static void discard_log(ggml_log_level, const char *, void *) {}
 
-extern "C" JNIEXPORT jlong JNICALL Java_io_yuliu_mobile_LocalCorrection_load(JNIEnv * env, jclass, jstring path) {
+extern "C" JNIEXPORT jlong JNICALL Java_io_yuliu_mobile_LocalCorrection_load(JNIEnv * env, jclass, jstring path, jboolean organizing) {
     static std::once_flag init;
     try {
         std::call_once(init, [] { llama_log_set(discard_log, nullptr); llama_backend_init(); });
         auto engine = std::make_unique<Engine>();
+        engine->organizing = organizing;
         auto mp = llama_model_default_params();
         mp.n_gpu_layers = 0;
         const char * name = env->GetStringUTFChars(path, nullptr);
@@ -37,7 +39,8 @@ extern "C" JNIEXPORT jlong JNICALL Java_io_yuliu_mobile_LocalCorrection_load(JNI
         env->ReleaseStringUTFChars(path, name);
         if (!engine->model) return 0;
         auto cp = llama_context_default_params();
-        cp.n_ctx = 1024; cp.n_batch = 512; cp.n_ubatch = 128;
+        // Leave room for a Unicode system prompt and generation without growing the legacy context.
+        cp.n_ctx = organizing ? 6144 : 1024; cp.n_batch = 512; cp.n_ubatch = 128;
         cp.n_threads = 4; cp.n_threads_batch = 4;
         cp.abort_callback = expired; cp.abort_callback_data = engine.get();
         engine->until = Clock::time_point::max();
@@ -52,12 +55,19 @@ static std::string infer(Engine * engine, const std::string & prompt, int limit,
     auto * ctx = engine->ctx;
     const auto * vocab = llama_model_get_vocab(engine->model);
     llama_memory_clear(llama_get_memory(ctx), true);
-    std::vector<llama_token> ids(512);
+    const int generated = std::min(limit, 240);
+    const int capacity = engine->organizing ? int(llama_n_ctx(ctx)) - generated : 512;
+    if (capacity <= 0) return {};
+    std::vector<llama_token> ids(capacity);
     int n = llama_tokenize(vocab, prompt.data(), prompt.size(), ids.data(), ids.size(), false, true);
-    if (n <= 0 || n > 512) return {};
+    if (n <= 0 || n > capacity) return {};
+    const int batch = int(llama_n_batch(ctx));
+    for (int offset = 0; offset < n; offset += batch) {
+        if (expired(engine) || llama_decode(ctx, llama_batch_get_one(ids.data() + offset, std::min(n - offset, batch))) != 0) return {};
+    }
     std::string out;
-    for (int i = 0; i <= std::min(limit, 240); ++i) {
-        if (expired(engine) || llama_decode(ctx, llama_batch_get_one(ids.data(), n)) != 0) return {};
+    for (int i = 0; i <= generated; ++i) {
+        if (expired(engine)) return {};
         float * logits = llama_get_logits_ith(ctx, -1);
         if (!logits) return {};
         llama_token next = std::max_element(logits, logits + llama_vocab_n_tokens(vocab)) - logits;
@@ -67,7 +77,7 @@ static std::string infer(Engine * engine, const std::string & prompt, int limit,
         if (len <= 0 || expired(engine)) return {};
         out.append(piece, len);
         if (out.find("<|im_end|>") != std::string::npos) return out.substr(0, out.find("<|im_end|>"));
-        ids[0] = next; n = 1;
+        if (i < generated && llama_decode(ctx, llama_batch_get_one(&next, 1)) != 0) return {};
     }
     return {}; // No truncated output.
 }

@@ -31,6 +31,7 @@ from .config import AppConfig, default_toggle_shortcut
 from .hotkey_capture import ShortcutCaptureButton
 from .hotkey_conflicts import find_hotkey_conflict
 from .hotkeys import format_shortcut, normalize_hold_key, parse_shortcut
+from .model_cards import MODEL_SOURCES
 from .models import ASR_MODEL, human_bytes
 from .theme import COLORS, set_inline_status
 from .visuals import OrbView, make_icon
@@ -350,20 +351,19 @@ class MainWindow(QMainWindow):
 
     def _set_default_model_texts(self) -> None:
         self.set_asr_status("missing", "尚未安装离线识别模型。")
-        self.set_llm_status("disabled", "尚未检查本地修正服务。")
+        self.set_llm_status("disabled", "尚未检查本地修正模型。")
 
     # -- models page -----------------------------------------------------
     def _build_models_page(self) -> QScrollArea:
         scroll, box = self._new_scroll_page()
-        self._page_header(box, "模型与修正", "识别模型和本地纠错模型分两个窗口管理。每个窗口里，模型和服务都是卡片。")
+        self._page_header(box, "模型与修正", "语音识别和文字修正均在本机运行。打开模型窗口可查看来源、编辑描述。")
 
         asr_card, asr_box = self._card()
         top = _hbox(spacing=12)
         info = _vbox(spacing=5)
         info.addWidget(_label("语音识别模型", "cardTitle"))
-        info.addWidget(_label(
-            "决定“听到什么”。默认 X-ASR 480 ms 本地流式模型；也可以添加其他本地模型，或 OpenAI 兼容的识别服务。",
-            "muted", wrap=True))
+        info.addWidget(_label("X-ASR 480 ms · 中英双语流式识别", "muted", wrap=True))
+        info.addWidget(_label(MODEL_SOURCES["asr"], "tiny", wrap=True))
         top.addLayout(info, 1)
         self.asr_badge = QLabel()
         self.asr_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -394,9 +394,8 @@ class MainWindow(QMainWindow):
         top = _hbox(spacing=12)
         info = _vbox(spacing=5)
         info.addWidget(_label("本地纠错模型", "cardTitle"))
-        info.addWidget(_label(
-            "决定“哪些字要改”。默认 Qwen3.5 0.8B 本地 GGUF 模型；也可以添加其他本地模型，或 OpenAI 兼容的修正服务。",
-            "muted", wrap=True))
+        info.addWidget(_label("Qwen3.5 0.8B · 校对、整理或翻译识别结果", "muted", wrap=True))
+        info.addWidget(_label(MODEL_SOURCES["llm"], "tiny", wrap=True))
         top.addLayout(info, 1)
         self.llm_badge = QLabel()
         self.llm_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -427,10 +426,9 @@ class MainWindow(QMainWindow):
         guide_box.addWidget(_label("卡片怎样用", "sectionTitle"))
         guide = QLabel(
             "<div style='line-height:165%'>"
-            "• 点击“打开识别模型窗口”或“打开本地纠错窗口”：两个窗口各自管理自己的卡片。<br>"
-            "• 点击“添加卡片”，默认按给定的下载 URL 下载模型；也可以选择已经下载的本地模型，或添加一个服务地址。<br>"
-            "• 所有 URL 输入都有默认值；留空时使用默认地址。卡片上点击“设为当前”即可切换，之后自动载入模型或连接服务。<br>"
-            "• 卡片可以重新配置或删除；移除当前卡片会回到默认本地模型。"
+            "• 打开识别或纠错模型窗口，点击卡片上的“配置”填写描述。<br>"
+            "• 在纠错卡片中选择原样输出、精简口语、翻译或自定义提示词。<br>"
+            "• 原样输出仍会进行基础纠错。只想要识别原文，请在设置中关闭本地 AI 修正。"
             "</div>"
         )
         guide.setObjectName("muted")
@@ -440,7 +438,7 @@ class MainWindow(QMainWindow):
         box.addWidget(guide_card)
 
         note = _label(
-            "模型属于各自项目，许可见模型主页；它们不改变语流应用代码的 MIT 许可。默认识别与修正都在本机运行；下载 URL 与服务地址只在你主动操作或保存配置后使用。",
+            "模型属于各自项目，许可见模型主页；它们不改变语流应用代码的 MIT 许可。",
             "tiny", wrap=True)
         box.addWidget(note)
         box.addStretch(1)
@@ -577,7 +575,7 @@ class MainWindow(QMainWindow):
         corr_box.addWidget(_label("智能修正", "sectionTitle"))
         self.correction_check = QCheckBox("启用本地 AI 修正（识别文字会先上屏，不等待模型）")
         corr_box.addWidget(self.correction_check)
-        corr_box.addWidget(_label("修正模型与识别模型的来源（本地模型 / 服务地址）和下载地址在“模型与修正”页配置。保存后会立即重载相应模型。", "tiny", wrap=True))
+        corr_box.addWidget(_label("在“模型与修正”页打开本地纠错窗口，点击“配置”选择整理模板。", "tiny", wrap=True))
         box.addWidget(corr_card)
 
         save_row = _hbox(spacing=12)
@@ -602,7 +600,7 @@ class MainWindow(QMainWindow):
             "• 音频只在内存中经过流式识别，不保存录音文件。<br>"
             "• 不保存转写历史；主窗口显示的“上次听写”只存在于本次运行。<br>"
             "• 日志只包含状态、耗时和错误类型，不包含转写正文。<br>"
-            "• 默认使用本机模型，语音不发往云端；如果你配置了服务地址，识别或修正请求会发送到该地址。<br>"
+            "• 语音识别和文字修正在本机完成。<br>"
             "• 开启软件更新后会访问 GitHub 检查版本和下载程序，不会上传音频、转写或模型。"
             "</div>"
         )
@@ -853,11 +851,6 @@ class MainWindow(QMainWindow):
             self.llm_progress.hide()
             self.llm_action.hide()
             set_inline_status(self.home_llm_pill, "已就绪", "good")
-        elif status == "external":
-            set_inline_status(self.llm_badge, "服务地址", "good")
-            self.llm_progress.hide()
-            self.llm_action.hide()
-            set_inline_status(self.home_llm_pill, "服务地址", "good")
         elif status == "disabled":
             set_inline_status(self.llm_badge, "已关闭", "neutral")
             self.llm_progress.hide()
@@ -1019,12 +1012,7 @@ class MainWindow(QMainWindow):
         self.shortcut_error.hide()
 
     def _update_network_summary(self, cfg: AppConfig) -> None:
-        services = []
-        if cfg.asr_source == "service":
-            services.append("识别")
-        if cfg.llm_source == "service" and cfg.correction_enabled:
-            services.append("修正")
-        usage = "服务：" + "、".join(services) if services else "本地听写"
+        usage = "本地听写"
         if cfg.auto_update and getattr(sys, "frozen", False):
             usage += " · GitHub 更新"
         self.home_network_label.setText(usage)

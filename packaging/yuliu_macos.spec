@@ -10,6 +10,8 @@ from PyInstaller.utils.hooks import collect_all, collect_submodules
 
 SPEC_DIR = Path(SPECPATH).resolve()
 ROOT = SPEC_DIR.parent
+sys.path.insert(0, str(ROOT / "src"))
+from yuliu import MACOS_VERSION
 
 # Build updates off to the side; PyInstaller otherwise deletes the existing bundle.
 if (Path(DISTPATH) / "Yuliu.app").exists():
@@ -79,8 +81,8 @@ app = BUNDLE(
     info_plist={
         "CFBundleDisplayName": "语流",
         "CFBundleName": "语流",
-        "CFBundleShortVersionString": "0.3.2",
-        "CFBundleVersion": "0.3.2",
+        "CFBundleShortVersionString": MACOS_VERSION,
+        "CFBundleVersion": MACOS_VERSION,
         "NSHighResolutionCapable": True,
         "LSMinimumSystemVersion": "13.0",
         "LSUIElement": True,

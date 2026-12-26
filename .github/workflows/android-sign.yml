@@ -28,6 +28,7 @@ jobs:
       - name: Build with a disposable development identity, without access to release secrets
         env:
           YULIU_ASR_DIR: ${{ runner.temp }}/models/asr/x-asr-480ms-zh-en-punct
+          YULIU_LLM_DIR: ${{ runner.temp }}/models/llm
           YULIU_SHERPA_INCLUDE: ${{ runner.temp }}/include
         run: |
           set -euo pipefail
@@ -35,12 +36,21 @@ jobs:
           PYTHONPATH=src .venv/bin/python - <<'PY'
           import os
           from pathlib import Path
-          from yuliu.models import ASR_MODEL, fetch_file
-          for asset in ASR_MODEL.files:
-              fetch_file(asset, Path(os.environ["RUNNER_TEMP"]) / "models")
+          from yuliu.models import ASR_MODEL, LLM_MODEL, fetch_file
+          models = Path(os.environ["RUNNER_TEMP"]) / "models"
+          for asset in (*ASR_MODEL.files, *LLM_MODEL.files):
+              fetch_file(asset, models)
           PY
           .venv/bin/python android/build.py
           sha256sum build/yuliu-android/Yuliu-Android-arm64.apk >> "$GITHUB_STEP_SUMMARY"
+      - name: Verify bundled SenseVoiceSmall before submitting the candidate
+        run: |
+          set -euo pipefail
+          apk=build/yuliu-android/Yuliu-Android-arm64.apk
+          check=$(mktemp -d "$RUNNER_TEMP/sensevoice.XXXXXXXX")
+          unzip -qj "$apk" assets/sensevoice/model.int8.onnx assets/sensevoice/tokens.txt assets/sensevoice/model.sha256 -d "$check"
+          (cd "$check" && sha256sum --strict --check model.sha256)
+          unzip -p "$apk" assets/SenseVoice-MODEL_LICENSE.md | cmp - android/licenses/SenseVoice-MODEL_LICENSE.md
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: android-candidate

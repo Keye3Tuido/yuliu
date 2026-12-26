@@ -10,6 +10,8 @@ import java.util.concurrent.TimeUnit;
 final class Utterance {
     interface Listener {
         void ready();
+        void level(float value);
+        void preview(String text);
         void finished(String text, String error);
     }
 
@@ -39,6 +41,7 @@ final class Utterance {
             recorder.startRecording();
             if (recorder.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) throw new IllegalStateException();
             boolean first = true;
+            int untilLevel=0;
             while (!stop) {
                 short[] frame = new short[FRAME];
                 int got = recorder.read(frame, 0, FRAME, AudioRecord.READ_BLOCKING);
@@ -53,6 +56,12 @@ final class Utterance {
                     break;
                 }
                 if (first) { first = false; listener.ready(); }
+                if ((untilLevel-=got)<=0) {
+                    untilLevel=RATE/16;
+                    double sum=0;
+                    for (int i=0;i<got;i++) sum+=(double)frame[i]*frame[i];
+                    listener.level((float)Math.min(1,Math.sqrt(sum/got)/5200));
+                }
             }
         } catch (RuntimeException e) {
             failure = "启动录音失败，请检查麦克风权限或占用";
@@ -71,7 +80,10 @@ final class Utterance {
                 short[] block = pending.poll(40, TimeUnit.MILLISECONDS);
                 if (block == null || discard || !failure.isEmpty()) continue;
                 String next = engine.accept(block, block.length, false);
-                if (!next.isEmpty()) text = next;
+                if (!next.isEmpty() && !next.equals(text)) {
+                    text=next;
+                    if (!discard) listener.preview(text);
+                }
             }
             if (!discard && failure.isEmpty()) {
                 String finalText = engine.accept(new short[0], 0, true);
@@ -83,7 +95,8 @@ final class Utterance {
             stop = true;
         } finally {
             pending.clear();
-            engine.reset();
+            try { engine.reset(); }
+            catch (RuntimeException | LinkageError broken) { failure="识别会话重置失败，请重新开启听写"; }
             listener.finished(discard ? "" : text, discard ? "" : failure);
         }
     }

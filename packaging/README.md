@@ -40,7 +40,7 @@
 
 - `.github/workflows/ci.yml`：push/PR 默认只跑 windows-latest / Python 3.12 测试；macOS 测试可通过 workflow_dispatch 勾选 `run_macos` 手动触发（macos-15）。
 - 双平台验证不依赖创建 Release。Windows CI 在临时路径构建 PyInstaller 单文件测试程序，实际经 PowerShell 替换、执行新版和失败还原。Apple Silicon 可运行 `python -m pytest -v tests/test_update_roundtrip.py`，使用临时签名的隔离应用，直接执行测试入口以免把副本注册到系统。测试在本地提供模拟发布响应，不接触真实授权、模型或安装目录。
-- 推送 `v*` 标签时，[发布工作流](../.github/workflows/release.yml) 同时构建 Windows x64 与 macOS arm64。两项成功才发布同一 Release，并附两个文件的 `SHA256SUMS.txt`。手动运行默认只构建 Windows，可勾选 `build_macos` 追加 Mac 构建；手动作业不发布。
+- 手动运行[桌面构建工作流](../.github/workflows/release.yml)，勾选 `build_macos` 同时构建 Windows x64 与 macOS arm64。构建不自动创建 Release；等 Android 正式签名包就绪后，按[联合发布手册](../docs/07-release.md)统一发布。
 - macOS 公共版在 GitHub arm64 运行器上构建，使用系统自带的临时签名，免费，不需要 Developer ID、付费公证或上传私人证书。发布前重新解压并校验标识、深度签名和版本号。
 - 本机固定签名与免费公开版不可混装。固定签名更新必须双向验证；临时签名变更后可能重新授权，不承诺可继承隐私权限。请勿把个人开发证书随包分发。
 

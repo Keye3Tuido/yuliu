@@ -1,0 +1,32 @@
+Yuliu Android — bundled model acknowledgments
+
+Speech recognition: X-ASR 480 ms (Chinese and English, ONNX int8)
+Project: https://github.com/Gilgamesh-J/X-ASR
+ONNX distribution: https://huggingface.co/lorneluo/sherpa-onnx-x-asr-480ms-streaming-zipformer-transducer-zh-en-punct-int8-2026-06-05
+Files: encoder.int8.onnx, decoder.onnx, joiner.int8.onnx, tokens.txt
+License: Apache-2.0
+
+Text correction: Qwen3.5-0.8B (GGUF Q4_K_M)
+Original model: https://huggingface.co/Qwen/Qwen3.5-0.8B
+GGUF distribution: https://huggingface.co/bartowski/Qwen_Qwen3.5-0.8B-GGUF
+File: Qwen_Qwen3.5-0.8B-Q4_K_M.gguf
+License: Apache-2.0
+
+The X-ASR and Qwen files are bundled unmodified. See models.json in the
+APK assets for their download URLs, sizes and SHA-256 digests. The full
+Apache License, Version 2.0 is included as models-Apache-2.0.txt.
+
+Speech recognition: SenseVoiceSmall (Chinese, English, Japanese, Korean and Cantonese)
+Authors: FunAudioLLM / FunASR, Alibaba Group
+Original model: https://huggingface.co/FunAudioLLM/SenseVoiceSmall
+License for the weights: FunASR Model Open Source License Agreement v1.1
+Full license and SenseVoiceSmall clarification: SenseVoice-MODEL_LICENSE.md
+Source: https://raw.githubusercontent.com/QwenAudio/SenseVoice/995f3f014d60436dd3f0272b1cad4daa6a46d35c/MODEL_LICENSE.md
+
+Conversion: k2-fsa/sherpa-onnx, 2024-07-17. The archive export script
+by Fangjun Kuang (Copyright 2024 Xiaomi Corp.) uses dynamic ONNX INT8
+quantization and exports tokens.txt from the original SentencePiece vocabulary.
+Distribution: https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2
+Conversion details: https://k2-fsa.github.io/sherpa/onnx/sense-voice/pretrained.html
+Bundled without further modification: sensevoice/model.int8.onnx and
+sensevoice/tokens.txt. SHA-256 digests: sensevoice/model.sha256.

@@ -1,10 +1,25 @@
 package io.yuliu.mobile;
 
+import android.app.KeyguardManager;
+import android.content.Context;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.InputType;
 import android.view.inputmethod.EditorInfo;
 
 /** Use metadata only: never request text, selection contents, or window nodes. */
 final class Editors {
+    abstract static class LiveWriter implements EditorSession.Writer {
+        private final Handler main = new Handler(Looper.getMainLooper());
+        @Override public void after(long millis, Runnable timeout) { main.postDelayed(timeout, millis); }
+    }
+
+    static boolean writable(Context context, EditorInfo original, EditorInfo current) {
+        return original == current && allowed(current) && DictationService.active != null
+                && DictationService.canRecord(context)
+                && !context.getSystemService(KeyguardManager.class).isKeyguardLocked();
+    }
+
     static boolean allowed(EditorInfo info) {
         if (info == null || info.packageName == null || info.packageName.isEmpty()) return false;
         return accepts(info.inputType);

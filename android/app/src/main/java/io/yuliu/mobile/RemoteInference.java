@@ -42,12 +42,17 @@ final class RemoteInference {
         append(data,"data");little(data,pcm.length,4);data.write(pcm);append(data,"\r\n--"+boundary+"--\r\n");
         return post("/audio/transcriptions","multipart/form-data; boundary="+boundary,data.toByteArray()).getString("text").trim();
     }
-    String correct(String text) throws Exception {
-        JSONArray messages=new JSONArray().put(new JSONObject().put("role","system").put("content",Proofread.GUIDE))
+    String correct(String text,String prompt,String target) throws Exception {
+        boolean translating=!target.isEmpty();
+        if (translating && text.length()>400) return "";
+        JSONArray messages=new JSONArray().put(new JSONObject().put("role","system").put("content",Proofread.systemGuide(prompt,target)))
                 .put(new JSONObject().put("role","user").put("content",text));
         JSONObject request=new JSONObject().put("model",model).put("messages",messages).put("temperature",0)
-                .put("max_tokens",Math.min(240,Math.max(40,text.length()*2+24))).put("stream",false);
-        return post("/chat/completions","application/json",request.toString().getBytes(StandardCharsets.UTF_8))
-            .getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content");
+                .put("max_tokens",Proofread.tokenBudget(text.length(),translating)).put("stream",false);
+        JSONObject choice=post("/chat/completions","application/json",request.toString().getBytes(StandardCharsets.UTF_8))
+                .getJSONArray("choices").getJSONObject(0);
+        if (translating && !choice.isNull("finish_reason") && !"stop".equals(choice.optString("finish_reason"))) return "";
+        Object content=choice.getJSONObject("message").opt("content");
+        return content instanceof String ? (String)content : "";
     }
 }

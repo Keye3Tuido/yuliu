@@ -22,12 +22,18 @@ final class ModelNetwork {
         return c;
     }
     static HttpURLConnection download(String url) throws IOException {
+        return download(url,null,null);
+    }
+    interface Started { void track(HttpURLConnection connection) throws IOException; }
+    static HttpURLConnection download(String url, String range, Started started) throws IOException {
         URL u=validate(url);
         for (int n=0; n<=7; ++n) {
             HttpURLConnection c=open(u,false);
             try {
+                if (started!=null) started.track(c);
+                if (range!=null) c.setRequestProperty("Range",range);
                 int code=c.getResponseCode();
-                if (code==200) return c;
+                if (code==200 || range!=null && (code==206 || code==416 || code==400 || code==405 || code==501)) return c;
                 String next=c.getHeaderField("Location");
                 if (code<300 || code>=400 || next==null) throw new IOException("下载失败 · HTTP "+code);
                 URL to = new URL(u,next);

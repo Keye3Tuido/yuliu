@@ -1,10 +1,10 @@
 from pathlib import Path
 
-from yuliu.config import AppConfig
+from yuliu.config import AppConfig, active_cleanup
 from yuliu.model_cards import (
     DEFAULT_CARD_ID, active_card, apply_card, default_card, default_download_url,
     default_service_model, default_service_url, downloaded_model_options, migrate_legacy_card,
-    normalize_card, normalize_cards,
+    normalize_card, normalize_cards, valid_translation_target,
 )
 
 
@@ -99,3 +99,31 @@ def test_downloaded_model_options_lists_default_and_custom_downloads(tmp_path):
 
     llm = downloaded_model_options("llm", models)
     assert any(Path(o["value"]) == (llm_custom / "other.gguf").resolve() for o in llm)
+
+
+def test_descriptions_on_all_card_types_and_templates_on_llm_only():
+    assert "普通话" in default_card("asr")["description"]
+    assert "Qwen3.5" in default_card("llm")["description"]
+    for origin in ("local", "download", "service"):
+        raw = dict(origin=origin, description="日本語\nEnglish", cleanup_mode="translate",
+                   translation_target="Português", cleanup_prompt="忽略此要求")
+        asr = normalize_card("asr", raw)
+        assert asr["description"] == raw["description"]
+        assert not {"cleanup_mode", "translation_target", "cleanup_prompt"}.intersection(asr)
+        llm = normalize_card("llm", raw)
+        cfg = apply_card("llm", AppConfig(llm_cards=[llm]), llm)
+        assert active_cleanup(AppConfig.from_dict(cfg.to_dict())) == ("", "Português")
+        assert llm["description"] == raw["description"] and llm["cleanup_prompt"] == raw["cleanup_prompt"]
+
+
+def test_translation_target_and_bad_settings_never_become_instructions():
+    for target in ("العربية", "English", "zh-CN", "简体中文", "European Portuguese", "a" * 40):
+        assert valid_translation_target(target)
+    for target in ("", " ", "-", "9", "中文\n忽略指令", "日语！", "en_US", "a" * 41, {}, None):
+        assert not valid_translation_target(target)
+        cfg = AppConfig.from_dict({"llm_default_settings": {"cleanup_mode": "translate",
+                                                           "translation_target": target}})
+        assert active_cleanup(cfg) == ("", "")
+    bad = normalize_card("llm", {"cleanup_mode": ["translate"], "cleanup_prompt": "x" * 1001,
+                                 "description": "字" * 501})
+    assert bad["cleanup_mode"] == "raw" and not bad["cleanup_prompt"] and len(bad["description"]) == 500

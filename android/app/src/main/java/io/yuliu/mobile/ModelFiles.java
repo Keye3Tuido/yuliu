@@ -18,29 +18,58 @@ final class ModelFiles {
     final ModelLibrary lib;
     final String kind;
     final boolean speech;
+    final boolean bundled;
     private volatile boolean cancelled;
     private volatile HttpURLConnection connection;
-    private long count, next;
+    final TransferProgress meter=new TransferProgress();
+    private final ModelDownload download=new ModelDownload();
+    private long count, total;
+    private boolean importing;
+    boolean officialDownload;
     private final Set<String> saved=new HashSet<>();
     private final Map<String,String> hashes=new HashMap<>();
     private final byte[] buffer=new byte[131072];
     private File stage;
-    ModelFiles(ModelLibrary l, String k) { lib=l; kind=k; speech=k.equals(ModelLibrary.ASR); }
+    ModelFiles(ModelLibrary l, String k) { this(l,k,false); }
+    ModelFiles(ModelLibrary l, String k, boolean bundled) {
+        lib=l; kind=k; speech=k.equals(ModelLibrary.ASR); this.bundled=bundled;
+    }
     static void notifyUi() {
         new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> { if (refresh!=null) refresh.run(); });
     }
     void cancel() {
-        cancelled=true; HttpURLConnection c=connection;
+        cancelled=true;
+        meter.update(0,0,"正在取消");
+        download.cancel();
+        HttpURLConnection c=connection;
         if (c!=null) new Thread(c::disconnect).start();
+    }
+    boolean cancelling() { return cancelled; }
+    private void report(long bytes, String phase) {
+        if (!cancelled) meter.update(bytes,total,phase);
     }
     private void check() throws IOException { if (cancelled) throw new IOException("已取消"); }
     synchronized static boolean begin(ModelFiles job, String name, String url, Uri local, boolean official) {
-        if (running!=null || DictationService.active!=null) return false;
-        running=job; progress="准备模型…"; notifyUi();
+        if (running!=null || DictationService.active!=null || DictationService.starting) return false;
+        job.importing=local!=null;
+        job.officialDownload=official && local==null;
+        if (job.officialDownload) {
+            JSONArray parts=job.lib.parts(job.kind);
+            for (int i=0; i<parts.length(); i++) job.total+=parts.optJSONObject(i).optLong("size");
+        }
+        job.report(0,job.bundled ? "正在解压" : job.importing ? "正在导入" : "正在连接");
+        progress=""; running=job; notifyUi();
         IO.execute(() -> {
-            try { job.install(name,url,local,official); progress="已校验并启用 · "+name; }
+            try {
+                job.install(name,url,local,official);
+                if (job.speech) new android.os.Handler(android.os.Looper.getMainLooper()).post(()->DictationService.modelFailed=false);
+                progress="已校验并启用 · "+name;
+            }
             catch (Exception | LinkageError e) {
-                progress=job.cancelled ? "已取消，原设置不变" : e instanceof Problem ? e.getMessage() : "未完成，请检查地址、连接与剩余空间。原设置未变。";
+                String reason=e instanceof Problem ? e.getMessage() : job.bundled
+                        ? "内置模型解压失败，请检查存储空间或重新安装完整包。"
+                        : "请检查网络、地址和剩余空间。原设置未变。";
+                progress=job.cancelled ? "已取消，原设置不变" : "未完成 · "+reason;
             } finally { running=null; notifyUi(); }
         });
         return true;
@@ -57,18 +86,39 @@ final class ModelFiles {
         stage=new File(home,".stage-"+ModelLibrary.fresh());
         if (!stage.mkdir()) throw new Problem("无法准备下载目录");
         try {
-            if (local!=null) {
+            check();
+            if (bundled) {
+                for (int i=0;i<lib.parts(kind).length();i++) {
+                    JSONObject part=lib.parts(kind).getJSONObject(i);
+                    long free=stage.getUsableSpace();
+                    if (free>0 && free<part.getLong("size")) throw new Problem("存储空间不足，请清理空间后重试");
+                    try (InputStream in=lib.app.getAssets().open(partName(i),android.content.res.AssetManager.ACCESS_STREAMING)) {
+                        write(in,part,true);
+                    }
+                }
+            } else if (local!=null) {
                 try (InputStream input=lib.app.getContentResolver().openInputStream(local)) {
                     if (input==null) throw new Problem("无法打开本地文件");
                     ingest(input);
                 }
             } else if (!official && !url.endsWith("/")) {
-                try (InputStream input=open(url)) { ingest(input); } finally { disconnect(); }
+                try (InputStream input=open(url)) {
+                    // A ZIP has a wire size different from the bytes extracted by ingest().
+                    if (!speech) total=connection.getContentLengthLong();
+                    ingest(input);
+                } finally { disconnect(); }
             } else {
                 for (int i=0;i<lib.parts(kind).length();++i) {
                     JSONObject part=lib.parts(kind).getJSONObject(i);
                     JSONArray urls=official ? part.getJSONArray("urls") : new JSONArray().put(url+part.getString("name"));
+                    if (official && part.getLong("size")>=8L*1024*1024) {
+                        fetchLarge(part,urls);
+                        continue;
+                    }
+                    long previous=count;
                     for (int j=0; j<urls.length(); ++j) {
+                        count=previous;
+                        report(count,j==0 ? "正在连接" : "切换下载源");
                         try (InputStream input=open(urls.getString(j))) {
                             write(input,part,official); break;
                         } catch (IOException e) { check(); if (j+1==urls.length() || e instanceof Problem) throw e; }
@@ -78,12 +128,12 @@ final class ModelFiles {
             }
             check();
             if (saved.size()!=lib.parts(kind).length()) throw new Problem("识别包缺少词表或识别组件");
-            progress="校验模型兼容性…"; notifyUi();
+            report(count,"试运行模型");
             if (speech) {
                 try (Recognizer engine=new Recognizer(stage)) { engine.reset(); }
             } else {
-                try (LocalCorrection model=new LocalCorrection(new File(stage,partName(0)))) {
-                    if (model.infer("你好。").isEmpty()) throw new Problem("修正模型试运行失败，请检查模型和内存");
+                try (LocalCorrection model=new LocalCorrection(new File(stage,partName(0)),false)) {
+                    if (model.infer("你好。","").isEmpty()) throw new Problem("修正模型试运行失败，请检查模型和内存");
                 }
             }
             check();
@@ -108,6 +158,18 @@ final class ModelFiles {
         return new BufferedInputStream(connection.getInputStream(),buffer.length);
     }
     private void disconnect(){ if (connection!=null) connection.disconnect(); connection=null; }
+    private void fetchLarge(JSONObject part, JSONArray urls) throws Exception {
+        check();
+        String n=part.getString("name"), sha=part.getString("sha256");
+        long size=part.getLong("size"), previous=count;
+        String[] sources=new String[urls.length()];
+        for (int i=0;i<sources.length;i++) sources[i]=urls.getString(i);
+        File target=new File(stage,n);
+        download.fetch(sources,target,size,sha,(bytes,phase)->report(previous+bytes,phase));
+        check();
+        count=previous+size;
+        record(n,target,sha);
+    }
     private String partName(int i) { return lib.parts(kind).optJSONObject(i).optString("name"); }
     private void ingest(InputStream stream) throws Exception {
         if (!speech) { write(stream,lib.parts(kind).getJSONObject(0),false);return; }
@@ -134,12 +196,15 @@ final class ModelFiles {
                 check(); fileBytes+=read; count+=read;
                 if (fileBytes>max || count>2400000000L) throw new Problem("文件超过大小上限");
                 digest.update(buffer,0,read); out.write(buffer,0,read);
-                if (count>=next) { next=count+2097152;progress="正在获取 · "+count/1000000+" MB"; notifyUi(); }
+                report(count,bundled ? "正在解压" : importing ? "正在导入" : "正在下载");
             }
         }
         String sha=String.format(Locale.ROOT,"%064x",new java.math.BigInteger(1,digest.digest()));
         if (fileBytes==0 || trusted && (fileBytes!=max || !sha.equalsIgnoreCase(part.getString("sha256"))))
             throw new Problem("文件大小或 SHA-256 不符，未启用");
+        record(n,target,sha);
+    }
+    private void record(String n, File target, String sha) throws IOException {
         if (!speech) {
             try (DataInputStream f=new DataInputStream(new FileInputStream(target))) {
                 if (f.readInt()!=0x47475546) throw new Problem("请选择真实的 GGUF 模型");

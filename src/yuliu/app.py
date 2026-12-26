@@ -33,7 +33,7 @@ from .local_llm import (
 )
 from .main_window import MainWindow
 from .model_cards import (
-    active_card, apply_card, default_card, download_target_path, downloaded_model_options,
+    active_card, apply_card, card_settings, default_card, download_target_path, downloaded_model_options,
     new_card_id, normalize_card,
 )
 from .model_sources import (
@@ -129,7 +129,8 @@ class YuliuApp(QObject):
         self.paths = paths or AppPaths.default()
         self.paths.ensure()
         self.config_store = ConfigStore(self.paths.config_file)
-        self.config = self.config_store.load()
+        # Resolve legacy cards before constructing the controller or scheduling probes.
+        self.config = self.config_store.load().with_builtin_models()
         self._input = get_system_input()
         self._autostart = get_autostart_manager()
         self._hotkeys = HotkeyManager(
@@ -683,8 +684,8 @@ class YuliuApp(QObject):
             else:
                 self._corrector = None
                 self.controller.set_corrector(None, ready=False)
-                self.window.set_llm_status("error", "本地修正服务未能启动：" + message)
-                self.window.show_notice("本地修正服务未能启动：" + message, "warn")
+                self.window.set_llm_status("error", "本地修正模型未能启动：" + message)
+                self.window.show_notice("本地修正模型未能启动：" + message, "warn")
             return
         if key.startswith("external_llm:"):
             token = self._token_from_key(key)
@@ -754,7 +755,7 @@ class YuliuApp(QObject):
             return
         available, message, model_path = self._llm_local_ready()
         if not available:
-            self.window.set_llm_status("missing", message + "。点击安装或检查路径后即可使用。")
+            self.window.set_llm_status("missing", message + "。点击“安装本地修正组件”即可继续。")
             return
         self.window.set_llm_status("starting", "正在启动本地修正模型并预热，这可能需要几秒…")
         self.tasks.run(
@@ -836,9 +837,7 @@ class YuliuApp(QObject):
             window.activateWindow()
 
     def model_window_cards(self, kind: str) -> list[dict]:
-        cards = [default_card(kind)]
-        cards.extend(c for c in getattr(self.config, f"{kind}_cards") if c.get("id") != "default")
-        return cards
+        return [default_card(kind, self.config)]
 
     def active_model_card_id(self, kind: str) -> str:
         return active_card(kind, self.config)["id"]
@@ -915,15 +914,28 @@ class YuliuApp(QObject):
         self._refresh_model_windows()
 
     def update_model_card(self, kind: str, card: dict) -> None:
+        if card.get("id") == "default":
+            cfg = replace(self.config, **{f"{kind}_default_settings": card_settings(kind, card)})
+            self._save_card_metadata(cfg)
+            return
         normalized = normalize_card(kind, card)
         if normalized is None:
             return
-        self._fill_download_card_path(kind, normalized)
         cards_key = f"{kind}_cards"
         cards = [dict(c) for c in getattr(self.config, cards_key)]
         index = next((i for i, c in enumerate(cards) if c.get("id") == normalized.get("id")), None)
         if index is None:
             return
+        existing = cards[index]
+        source_keys = ("origin", "url", "service_model")
+        if normalized["origin"] == "local":
+            source_keys += ("path",)
+        if all(existing.get(key, "") == normalized[key] for key in source_keys):
+            # Keep a download path completed while this editor was open.
+            existing.update(card_settings(kind, normalized), name=normalized["name"])
+            self._save_card_metadata(replace(self.config, **{cards_key: cards}))
+            return
+        self._fill_download_card_path(kind, normalized)
         cards[index] = normalized
         cfg = replace(self.config, **{cards_key: cards})
         active_id = active_card(kind, self.config)["id"]
@@ -956,7 +968,21 @@ class YuliuApp(QObject):
         self._refresh_model_windows()
 
     # -- settings / notices ---------------------------------------------
+    def _save_card_metadata(self, cfg: AppConfig) -> None:
+        cfg = cfg.with_builtin_models()
+        try:
+            self.config_store.save(cfg)
+        except (OSError, UnicodeError):
+            self.window.show_notice("保存卡片失败，请重试。", "error")
+            return
+        self.config = cfg
+        self.controller.update_config(cfg)
+        self.window.base_config = cfg
+        self.window.show_notice("卡片已保存，下次听写生效。", "success")
+        self._refresh_model_windows()
+
     def _on_settings_saved(self, cfg: AppConfig) -> None:
+        cfg = cfg.with_builtin_models()
         old = self.config
         autostart_error = ""
         if not self._autostart.supported and cfg.autostart:

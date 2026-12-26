@@ -19,6 +19,8 @@ PAGE = f"https://github.com/{REPO}/releases/latest"
 MAC = "Yuliu-macOS-arm64.zip"
 WINDOWS = "Yuliu-Windows-x64.exe"
 SUMS = "SHA256SUMS.txt"
+INVENTORY = "platform-versions.json"
+_PLATFORMS = {MAC: ("macos", "arm64"), WINDOWS: ("windows", "x64")}
 _MAX_SIZE = 512 * 1024 * 1024
 
 
@@ -32,10 +34,11 @@ class Release:
     name: str
     size: int
     sha256: str
+    tag: str
 
     @property
     def url(self) -> str:
-        return f"https://github.com/{REPO}/releases/download/v{self.version}/{self.name}"
+        return f"https://github.com/{REPO}/releases/download/{self.tag}/{self.name}"
 
 
 def platform_asset() -> str | None:
@@ -85,9 +88,10 @@ def check_latest() -> Release | None:
     if data.get("draft") is not False or data.get("prerelease") is not False:
         return None
     tag = data["tag_name"]
-    if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag) or _version(tag[1:]) <= _version(__version__):
+    if not re.fullmatch(r"v[0-9]+[.][0-9]+[.][0-9]+|batch-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{2,}", tag):
         return None
     assets = data["assets"]
+
     def asset(filename: str) -> dict:
         matches = [a for a in assets if a["name"] == filename and a["state"] == "uploaded"]
         url = f"https://github.com/{REPO}/releases/download/{tag}/{filename}"
@@ -95,15 +99,37 @@ def check_latest() -> Release | None:
             raise UpdateError("新版发布文件不完整，已保留当前版本。")
         return matches[0]
 
+    manifest = asset(INVENTORY)
+    raw = _read(manifest["browser_download_url"], 65536)
+    if manifest.get("size") != len(raw) or manifest.get("digest") != "sha256:" + hashlib.sha256(raw).hexdigest():
+        raise UpdateError("平台版本清单校验失败。")
+    inventory = json.loads(raw)
+    if (inventory.get("schema") != 1 or inventory.get("kind") != "release-inventory"
+            or inventory.get("batch") != tag or not isinstance(inventory.get("platforms"), list)):
+        raise UpdateError("平台版本清单与发布批次不匹配。")
+    entries = [p for p in inventory["platforms"] if isinstance(p, dict)
+               and (p.get("platform"), p.get("arch")) == _PLATFORMS[name]]
+    if len(entries) != 1:
+        raise UpdateError("发布清单缺少本平台的唯一版本记录。")
+    entry = entries[0]
+    version = entry.get("version")
+    if not isinstance(version, str):
+        raise UpdateError("平台版本号无效。")
+    if _version(version) <= _version(__version__):
+        return None
+
     package = asset(name)
     digest = package.get("digest") or ""
     if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest) or not 0 < package["size"] <= _MAX_SIZE:
         raise UpdateError("更新包缺少有效的 GitHub 校验信息。")
+    if (entry.get("name") != name or entry.get("url") != package["browser_download_url"]
+            or entry.get("size") != package["size"] or entry.get("sha256") != digest[7:]):
+        raise UpdateError("本平台更新包与版本清单不一致。")
     sums = _read(asset(SUMS)["browser_download_url"], 16384).decode("utf-8-sig").splitlines()
     hashes = [parts[0] for line in sums if len(parts := line.split()) == 2 and parts[1] == name]
     if hashes != [digest[7:]]:
         raise UpdateError("GitHub 和发布清单的 SHA-256 不一致。")
-    return Release(tag[1:], name, package["size"], digest[7:])
+    return Release(version, name, package["size"], digest[7:], tag)
 
 
 def download(release: Release, folder: Path, progress) -> Path:

@@ -1,32 +1,37 @@
-# 语流听写 · Android 0.3.0（双模型开发版）
+# 语流听写 · Android 0.4.0
 
-面向 Android 10 及以上 ARM64 设备。安装包从本地签名构建，包名 io.yuliu.mobile，不与桌面应用共用设置或更新通道。尚未上传应用商店。
+面向 Android 10 及以上 ARM64 设备，包名 `io.yuliu.mobile`。从 0.4.0（`versionCode` 4）起，可在「软件更新」点「检查 Android 更新」。只核对本平台的版本号，确认有新版后由用户前往 GitHub 下载，不自动安装。0.3.0 用户需手动下载本次正式签名包；不要用开发签名包覆盖正式版。
 
 ## 第一次听写
 
 1. 安装后打开「语流听写」，点「设置直接输入」。以下两种方式选一种即可：
    - **保留现有键盘（Android 13 及以上）**：点「打开无障碍设置」，由你在系统中开启「语流 · 直接输入」。使用系统无障碍输入法接口，未申请读取窗口、截图或模拟手势的能力。部分侧载安装的系统会限制此开关；此时可改用下一种方式。
    - **作为输入法使用（Android 10 及以上）**：在「管理输入法」中启用「语流 · 语音输入法」，再点「选择输入法」切到它。它只提供听写和切回其他键盘的入口，不提供拼音键盘。
-2. 回到「实时听写」，按提示允许悬浮窗和麦克风，再点「开启悬浮听写」。建议允许通知，便于取消本段和关闭待命。首次加载会校验本机模型，等悬浮图标从半透明恢复正常再开始。
-3. 在目标应用点输入框，让光标停在要写字的位置。点一下蓝紫色图标开始，再点一下结束；也可以按住说话、松开结束。拖动可移动图标。最长 2 分钟后自动结束。
-4. 收尾后，识别文字通过当前编辑连接提交一次，替换已选文字或插入光标处。不需要预览、复制、粘贴，也不会自动发送。没有可用连接、系统标记的密码框、切换输入框、取消或锁屏时，不提交本段。个别自绘输入框不支持标准输入连接。
+2. 回到「实时听写」，按提示允许悬浮窗和麦克风，再点「开启悬浮听写」。首次启动会离线解压识别模型，首页显示启动进度或受阻原因。等到显示「已就绪，可以听写」后再点悬浮图标。
+3. 点选输入框，轻点悬浮图标开始，再点一次结束；或按住约 330 毫秒，等波形亮起后说话，松开结束。长按开始前拖动只移动图标，开始后滑动不会中断。图标会根据键盘位置上移；取不到高度时，在编辑期间尽量留在屏幕上部。
+4. 使用 X-ASR 时，支持连续更新的输入框会边说边出字。系统输入法使用临时组合文字；保留原键盘时，语流只在收到光标位置回报后更新本段。选中了文字或无法确认位置时，会在悬浮图标旁预览，结束后尝试写入一次。最长听写 2 分钟。
+5. 改变输入焦点、手动移动光标、锁屏或取消后，不再追写。只有还能确认本段范围时才能撤回临时文字；部分应用可能保留预览。密码框不支持听写。
 
-## 下载、导入和配置模型
+## 选择识别模型和整理模板
 
 打开「模型与修正」。如正在待命，先关闭待命。语音识别和智能修正可以分别配置，完成后再开启听写。
 
-- **语音识别**：X-ASR 480 ms · 中英双语流式识别，安装包自带。首次使用时解包到应用私有目录，断网也能启动。需要重新拉取时点「重新下载」。
-- **智能修正**：Qwen3.5 0.8B Instruct · 本地智能修正，默认关闭。点「下载并启用」安装约 580 MB 的 GGUF。听写结束后校对一次再写入。推理可能需要数秒，超时、未通过保护检查或不可用时沿用识别原文。点「关闭修正」可直接输入原文。
-- **＋ 添加卡片**：两栏都可添加下载地址、本地模型或兼容服务，选用后独立生效。识别需要与内置流式 Zipformer Transducer 相同结构的 ZIP（含 `tokens.txt`、`decoder.onnx`、`joiner.int8.onnx`、`encoder.int8.onnx`），下载也支持以 `/` 结束的四文件目录。修正请选与 Qwen 聊天模板兼容的 GGUF 单文件。模型卡片不通用，任意 ONNX 或 GGUF 不保证兼容。只导入可信来源。
-- **服务地址**：填写 HTTPS 根地址、模型 ID 和按需填写的密钥，路径自动补 `/v1`。本机开发可用 `http://127.0.0.1:端口`。识别走 `/audio/transcriptions`（16 kHz 单声道 WAV），修正走 `/chat/completions`。密钥以 Android Keystore 保护并绑定地址，服务请求不自动跨地址跳转。服务不可用时，远端识别失败不输入、远端修正失败保留原文。
-- 下载请保持前台。官方文件使用和电脑相同的来源、大小和 SHA-256，写入临时目录并校验、试加载，成功才切换；自选文件记录导入摘要，不等于官方签名。删除前先切换至其他模型。识别约 170 MB，双模型安装和下载建议至少预留 1.5 GB，重下及导入另需临时空间。
+- **X-ASR（默认）**：普通话、英语，中英实时听写。首次启用从包内解压，断网可用。
+- **SenseVoiceSmall**：普通话、英语，额外支持粤语、日语、韩语。使用五语原版的 INT8 转换，单独启用时结束后输出整句。
+- **同时启用两张内置卡**：X-ASR 先实时出字，SenseVoiceSmall 在独立线程分段处理，结束时核对。遇到明确的日语假名、韩文或粤语特征会考虑五语结果；普通文字冲突倾向保留 X-ASR。启用本机修正时，Qwen 仅在文字一致、断句不同等低风险情况下辅助选择。双开占用更多内存，耗时和准确度视设备与语言而异。
+- **智能修正**：内置 Qwen3.5-0.8B Q4_K_M，默认关闭。首次点「离线解压并启用」，无需另行下载。修正超时、不可用或未通过保护时保留原文。关闭修正不影响基本听写。
+- **卡片描述**：每张卡都有独立的模型来源和可编辑说明（最多 500 字）。修正卡点「编辑描述与整理模板」。描述仅供自己查看。已隐藏自选模型和第三方服务，不再用原服务听写。
+- **整理模板**：每张修正卡单独保存。「原样输出」不加额外提示词，仍做基础纠错；「精简口语」删除无意义的口头词，保留有实际含义的连接词；「翻译」选择或手填目标语言，默认中文；「自定义」支持 1000 字多行要求，点「恢复默认提示词」切回「精简口语」。自定义整理保留原文语言，翻译请使用专用模板。
+- **使用限制**：Qwen 处理多语言文本，不会扩展语音识别语言。本机整理适合短句，超过 200 个 UTF-16 单元时保留识别文本。翻译可能漏掉时间、否定等信息，请核对后使用。
+- 重新下载或解压修正模型时，底部固定显示进度和取消按钮。到 100% 后仍需校验、试运行。大文件重新下载时尝试三路并行，不支持分段则退回单路。
+- 三模型 APK 约 887 MB。X-ASR 解压约 169 MB，SenseVoiceSmall 约 240 MB，Qwen 约 580 MB。考虑安装和更新临时空间，建议至少预留 3 GB。
 
 
 ## 待命、隐私和停止
 
-- 使用麦克风类型前台服务预加载模型，只有触发听写才创建 AudioRecord。待命不是常开麦。长按开始不等待手势阈值；开始说话过早可能漏开头。
+- 使用麦克风类型前台服务预加载模型，只有触发听写才创建 AudioRecord。待命不是常开麦。按住时请等波形亮起再开口。
 - 主页面或通知可关闭待命；熄屏会停止、取消未结束的一段。系统杀进程或撤权后需从可见页面重新开启。没有自启动、唤醒锁、保活绕过或常驻保证。部分安全页面会隐藏浮窗。
-- 默认本机推理，不保存录音或识别历史。下载只向权重来源请求文件。仅启用识别服务才发送语音，启用修正服务才发送文字；可在首页查看当前发送范围。第三方服务和接收文字的目标应用各有自己的数据处理策略。
+- 本机推理，不保存录音和听写历史。语流不读取输入框正文或剪贴板；识别预览只在当前听写期间显示，不写入系统通知。目标应用和当前使用的键盘各有自己的数据处理规则。
 - 仅在主动听写时录音。系统禁用悬浮层的应用、密码框或不支持写入的编辑器不适合听写；收尾时保持当前输入框不变。
 
 ## 从源码构建
@@ -36,17 +41,21 @@
 ```sh
 # 当前工程虚拟环境需有桌面模型清单的依赖和 sherpa-onnx==2.0.4
 # 非默认路径：export YULIU_ASR_DIR=/path/to/model  # 直接含 4 个模型文件的目录
+#             export YULIU_LLM_DIR=/path/to/llm  # 修正 GGUF 所在目录
+#             export YULIU_SENSEVOICE_DIR=/path/to/sensevoice  # model.int8.onnx 和 tokens.txt
 # 其他系统按需设置 JAVA_HOME、ANDROID_HOME、ANDROID_NDK_HOME。
 .venv/bin/python android/build.py
 ```
 
-输出 build/yuliu-android/Yuliu-Android-arm64.apk。首次构建从官方 release 获取 Android ARM64 库并核对摘要，可提前将同一归档放入 build/yuliu-android/deps/runtime.tar.bz2。APK 只内置本地已下载的原始识别权重，修正权重不打包，模型名、参数和哈希必须与桌面定义匹配。打包时和真机载入时均验证。
+输出 build/yuliu-android/Yuliu-Android-arm64.apk。首次构建从官方 release 获取 Android ARM64 库并核对摘要，可提前将同一归档放入 build/yuliu-android/deps/runtime.tar.bz2。APK 压缩内置三套模型。提前准备 X-ASR 四个文件及 Qwen GGUF；若未设置五语目录，脚本会下载并校验固定的 2024-07-17 归档。所有权重打包前均检查大小与摘要。
 
 本地开发签名位于忽略目录下的 local-debug.jks，不提交或分发私钥。重建后覆盖安装需要原签名。用于正式发行时请使用专属私钥及环境变量 YULIU_KEYSTORE、YULIU_STOREPASS，不使用本地测试密钥。
 
 Linux 构建时，若官方 Python 轮子不含 C 头文件，可用 `YULIU_SHERPA_INCLUDE` 指向包含 `sherpa-onnx/c-api/c-api.h` 的 include 根目录。工作流下载同版本官方头文件，构建器验证固定 SHA-256 后才交给 NDK 编译。
 
 ## GitHub 手动签名（不创建 Release）
+
+后续正式版本随 macOS、Windows 一起发布，Android 版本独立维护。先阅读[三平台联合发布手册](../docs/07-release.md)，再按 [Android 签名与验收手册](RELEASE.md)构建、审核和交付 Android 包。
 
 只使用本项目的 GitHub 环境 `release`。ANDROID_KEYSTORE_BASE64 存放整个加密 PKCS12 密钥库的 Base64 编码，ANDROID_STORE_PASSWORD 存放库和私钥共用的高强度随机口令。Base64 不是加密，禁止放在普通 Variables、源码、日志、缓存或构建产物中。正式密钥别名为 android-release。
 
@@ -64,10 +73,11 @@ GitHub 不支持导出已保存的 Secrets。首次配置和迁移时要另存�
 
 `bash android/tests/check.sh` 在构建本地开发版后运行。脚本核验应用签名、对齐、联网声明与默认禁止明文的网络策略，按当前主线的模型清单逐项校验包内文件，再执行手势、原图标、输入会话与密码类型断言并生成同签名的独立测试包。脚本不会自动安装。默认依赖 macOS 中文合成语音 Tingting；其他平台可传入同段中文合成的 16 kHz、单声道 PCM16 WAV 路径。授权真机测试前确认平板已解锁、没有同名包；不要在已有个人数据的同名安装上运行或执行卸载。
 
-无需麦克风、悬浮窗或系统输入授权的独立验证：在专用测试安装中先选用两款默认模型，确认已安装修正权重，再执行下列命令。脚本会切换一次修正开关，完成后恢复默认两款。
+无需麦克风、悬浮窗或系统输入授权的验证：专用测试安装中先选 X-ASR 单卡及 Qwen「原样输出」。`verify` 会短暂切换修正开关。`dual` 在隔离目录内分别验证五语单选和双开。
 
 ```sh
 adb shell am instrument -w -r -e models verify io.yuliu.mobile.test/io.yuliu.mobile.Smoke
+adb shell am instrument -w -r -e models dual io.yuliu.mobile.test/io.yuliu.mobile.Smoke
 # 确认包含 INPUT_ONCE、PASS 和 INSTRUMENTATION_CODE: -1；断言失败时即使 adb 退出 0 也不算通过。
 ```
 
@@ -81,15 +91,30 @@ adb shell cmd appops set io.yuliu.mobile SYSTEM_ALERT_WINDOW allow
 adb shell am instrument -w -r io.yuliu.mobile.test/io.yuliu.mobile.Smoke
 # 确认输出含 CANCEL_OK STOPPED PASS 且 INSTRUMENTATION_CODE: -1
 adb uninstall io.yuliu.mobile.test
-adb uninstall io.yuliu.mobile
 ```
 
-仪器测试向真实悬浮图标分发触摸事件，用合成音频喂给包内识别器，检查通过测试输入连接写入 EditText 指定光标一次、长按与点按输出、取消和停止。麦克风只测读取时序，不识别用户当天语音。该测试不代替用户自选第三方应用的授权真机验证。设备上还需检查失焦、密码框、锁屏、切回原键盘和悬浮窗拖动。
+仪器测试向真实悬浮图标分发触摸事件，用合成音频喂给包内识别器，检查松手前的实时写入、最终替换不重复、长按与点按输出、取消和停止。默认只测麦克风读取时序，不识别用户当天语音。该测试不代替用户自选第三方应用的授权真机验证。设备上还需检查失焦、密码框、锁屏、切回原键盘和悬浮窗拖动。
+
+模型卡测试（`cards` 加回环端口）使用独立的偏好设置和缓存目录，结束时清理临时数据，并核对应用原来的卡片与选择未变。测试音频只打进测试 APK。
+
+真麦克风回放测试需要用户在安静环境中明确同意录音、解锁平板，在应用中开启麦克风和悬浮窗权限，并选用两套本地默认模型。断开耳机，用适中的媒体音量。在卸载测试包前运行以下命令：
+
+```sh
+adb shell am instrument -w -r -e models soundbox io.yuliu.mobile.test/io.yuliu.mobile.Smoke  # 使用独立的测试框连接
+adb shell am instrument -w -r -e models acoustic io.yuliu.mobile.test/io.yuliu.mobile.Smoke  # 依赖系统输入服务已连接
+```
+
+这两项都通过扬声器播放合成中文，实际收音、识别和修正，只核验专用输入框内的关键词、光标和提交次数，不把录音写到文件。`soundbox` 不证明跨应用直写可用。仪器进程重启会打断系统服务；如果系统仍显示已启用但应用未连接，请由用户自行重新连接直接输入。
+
+### 跨应用直写验收
+
+在真实编辑框里分别试用直接输入和语流输入法。检查轻点和长按均能输入；松手前能看到实时文字，收尾不重复；拖动不开麦，按住录音后移动不中断；输入法弹出、旋转、收起时图标留在可用区域。移动光标或切换输入框后确认没有追写。不要在这项测试中运行 `adb shell uiautomator dump`：它会临时抑制无障碍服务，使语流误显示「设置直接输入」。正常使用不需要这条命令。
 
 ## 依赖来源
 
-- [llama.cpp](https://github.com/ggml-org/llama.cpp)：按 `llama-cpp-python==0.3.38` 源包和固定摘要取源码，经 NDK 编译 ARM64 CPU 运行时，包内附许可证。修正权重 [Qwen](https://huggingface.co/Qwen) 单独下载。
+- [llama.cpp](https://github.com/ggml-org/llama.cpp)：按 `llama-cpp-python==0.3.38` 源包和固定摘要取源码，经 NDK 编译 ARM64 CPU 运行时，包内附许可证。随包附 [Qwen 量化版](https://huggingface.co/bartowski/Qwen_Qwen3.5-0.8B-GGUF)、[模型许可](licenses/models-Apache-2.0.txt)和[来源](licenses/models-NOTICE.txt)。
 
 - [离线流式模型](https://github.com/Gilgamesh-J/X-ASR)：x-asr-480ms-zh-en-punct，项目模型清单标为 Apache-2.0。
+- [SenseVoiceSmall](https://huggingface.co/FunAudioLLM/SenseVoiceSmall)：FunAudioLLM / FunASR，Alibaba Group。[sherpa-onnx 转换版](https://k2-fsa.github.io/sherpa/onnx/sense-voice/pretrained.html)，[模型许可](licenses/SenseVoice-MODEL_LICENSE.md)。
 - [sherpa-onnx v2.0.4](https://github.com/k2-fsa/sherpa-onnx/releases/tag/v2.0.4)：Apache-2.0；[ONNX Runtime](https://github.com/microsoft/onnxruntime)：MIT。
 - 本包用于本地侧载试用。公开再分发前应逐一核对模型与运行时的许可证、署名、NOTICE、第三方声明和应用商店的前台服务政策。

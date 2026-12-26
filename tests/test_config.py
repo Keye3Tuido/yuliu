@@ -1,6 +1,18 @@
 from pathlib import Path
 
-from yuliu.config import AppConfig, ConfigStore
+from yuliu.config import AppConfig, ConfigStore, DEFAULT_CLEANUP_PROMPT, MAX_CLEANUP_PROMPT_CHARS, active_cleanup
+from yuliu.model_cards import active_card, apply_card, default_card, default_download_url
+
+
+def test_cleanup_prompt_defaults_and_multilingual_round_trip(tmp_path):
+    store = ConfigStore(tmp_path / "config.json")
+    assert not store.load().cleanup_enabled
+    assert store.load().cleanup_prompt == ""
+    custom = "Supprime les hésitations.\n保留数字和人名。\n相づちを取り除く。"
+    store.save(AppConfig(cleanup_enabled=True, cleanup_prompt=custom))
+    assert store.load().cleanup_prompt == custom
+    assert store.load().cleanup_enabled
+    assert AppConfig.from_dict({"cleanup_prompt": "文" * (MAX_CLEANUP_PROMPT_CHARS + 1)}).cleanup_prompt == ""
 
 
 def test_config_round_trip_preserves_specific_microphone(tmp_path):
@@ -48,3 +60,67 @@ def test_save_is_atomic_and_leaves_no_temp(tmp_path):
     store.save(AppConfig())
     assert p.is_file()
     assert not list(p.parent.glob("*.tmp"))
+
+
+def test_load_old_prompt_only_for_previously_active_card(tmp_path):
+    store = ConfigStore(tmp_path / "preferences.json")
+    old = {"cleanup_enabled": True, "cleanup_prompt": "整理段落。\nKeep names.",
+           "llm_source": "service", "external_llm_url": "http://127.0.0.1:9812/v1"}
+    cfg = AppConfig.from_dict(old)
+    service = active_card("llm", cfg)
+    assert service["cleanup_mode"] == "custom"
+    assert active_cleanup(cfg) == (old["cleanup_prompt"], "")
+    cfg = apply_card("llm", cfg, default_card("llm", cfg))
+    assert active_cleanup(cfg) == ("", "")
+    store.save(cfg)
+    restored = store.load()
+    assert active_cleanup(restored) == ("", "")
+    assert active_cleanup(apply_card("llm", restored, service)) == (old["cleanup_prompt"], "")
+    assert active_cleanup(AppConfig.from_dict({"cleanup_enabled": True})) == (DEFAULT_CLEANUP_PROMPT, "")
+    disabled = AppConfig.from_dict({"cleanup_prompt": "保留我的设置"})
+    assert active_cleanup(disabled) == ("", "")
+    assert active_card("llm", disabled)["cleanup_prompt"] == "保留我的设置"
+
+
+def test_virtual_default_card_persists_without_permitting_source_overrides(tmp_path):
+    cfg = AppConfig.from_dict({"llm_default_settings": {
+        "description": "文本专用", "cleanup_mode": "translate", "translation_target": "zh-CN",
+        "origin": "service", "path": "/tmp/test", "url": "http://example.invalid",
+        "cleanup_prompt": "旧提示词"}, "asr_default_settings": {"description": "普通话"}})
+    store = ConfigStore(tmp_path / "preferences.json")
+    store.save(cfg)
+    cfg = store.load()
+    assert cfg.asr_cards == cfg.llm_cards == []
+    assert active_card("asr", cfg)["description"] == "普通话"
+    card = active_card("llm", cfg)
+    assert card["built_in"] and card["origin"] == "local" and not card["path"] and not card["url"]
+    assert card["description"] == "文本专用" and card["cleanup_prompt"] == "旧提示词"
+    assert active_cleanup(cfg) == ("", "zh-CN")
+    cfg.correction_enabled = False
+    assert active_cleanup(cfg) == ("", "")
+
+
+def test_builtin_selection_archives_legacy_models_and_ignores_custom_downloads(tmp_path):
+    store = ConfigStore(tmp_path / "models.json")
+    for legacy in (
+        {"asr_model_path": "/custom/asr", "llm_model_path": "/custom/llm.gguf"},
+        {"asr_download_url": "https://old.invalid/asr/", "llm_download_url": "https://old.invalid/model.gguf"},
+        {"asr_source": "service", "asr_service_url": "https://old.invalid/asr",
+         "external_llm_url": "https://old.invalid/v1"},
+    ):
+        cfg = AppConfig.from_dict({**legacy, "llm_default_settings": {
+            "cleanup_mode": "translate", "translation_target": "日语", "source": "untrusted"}})
+        assert cfg.asr_cards and cfg.llm_cards
+        local = cfg.with_builtin_models()
+        assert local.asr_source == local.llm_source == "local"
+        assert local.asr_model_path == local.llm_model_path == ""
+        assert local.asr_download_url == default_download_url("asr")
+        assert local.llm_download_url == default_download_url("llm")
+        assert active_cleanup(local) == ("", "日语")
+        assert "untrusted" not in active_card("llm", local)["source"]
+        store.save(local)
+        saved = store.load()
+        assert saved.asr_card_id == saved.llm_card_id == "default"
+        assert saved.asr_cards == cfg.asr_cards and saved.llm_cards == cfg.llm_cards
+        assert active_card("llm", cfg)["id"] != "default"  # Conversion is non-mutating.
+        assert saved.with_builtin_models() == saved

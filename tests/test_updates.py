@@ -96,13 +96,22 @@ def test_repair_receipt_is_bound_to_one_successful_launch(tmp_path, monkeypatch)
 @pytest.mark.parametrize("name", [api.WINDOWS, api.MAC])
 def test_official_download_and_corruption(tmp_path, monkeypatch, name):
     data = b"local fixture"
-    release = api.Release("2.10.1", name, len(data), hashlib.sha256(data).hexdigest())
+    release = api.Release("2.10.1", name, len(data), hashlib.sha256(data).hexdigest(), "batch-2026-12-27-01")
     monkeypatch.setattr(api, "__version__", "2.9.8")
     monkeypatch.setattr(api, "platform_asset", lambda: name)
     assets = [dict(name=n, state="uploaded", size=len(data), digest="sha256:" + release.sha256,
                    browser_download_url=release.url.replace(name, n)) for n in (name, api.SUMS)]
-    meta = dict(tag_name="v2.10.1", draft=False, prerelease=False, assets=assets)
+    meta = dict(tag_name=release.tag, draft=False, prerelease=False, assets=assets)
     files = {release.url: data, assets[1]["browser_download_url"]: f"{release.sha256}  {name}".encode()}
+    platform_id, arch = ("macos", "arm64") if name == api.MAC else ("windows", "x64")
+    entry = dict(platform=platform_id, arch=arch, version=release.version, name=name, size=len(data),
+                 sha256=release.sha256, url=release.url)
+    inventory = dict(schema=1, kind="release-inventory", batch=release.tag, platforms=[entry])
+    raw = json.dumps(inventory).encode()
+    manifest_url = release.url.replace(name, api.INVENTORY)
+    assets.append(dict(name=api.INVENTORY, state="uploaded", digest="sha256:" + hashlib.sha256(raw).hexdigest(),
+                       size=len(raw), browser_download_url=manifest_url))
+    files[manifest_url] = raw
     monkeypatch.setattr(api, "_get", lambda url: io.BytesIO(json.dumps(meta).encode() if url == api.LATEST else files[url]))
     assert api.check_latest() == release
     assert api.download(release, tmp_path, Mock()).read_bytes() == data
@@ -116,8 +125,37 @@ def test_official_download_and_corruption(tmp_path, monkeypatch, name):
         api.check_latest()
     meta["prerelease"] = True
     assert api.check_latest() is None
-    meta.update(prerelease=False, tag_name="v2.9.8")
+    meta.update(prerelease=False, tag_name="../unsafe")
     assert api.check_latest() is None
+
+
+@pytest.mark.parametrize("name", [api.MAC, api.WINDOWS])
+def test_update_only_uses_current_platform(monkeypatch, name):
+    monkeypatch.setattr(api, "__version__", "0.4.0")
+    monkeypatch.setattr(api, "platform_asset", lambda: name)
+    tag = "v9.0.0"  # Only a batch identifier, never the client version.
+    url = f"https://github.com/{api.REPO}/releases/download/{tag}/{api.INVENTORY}"
+    asset = dict(name=api.INVENTORY, state="uploaded", browser_download_url=url)
+    meta = dict(draft=False, prerelease=False, tag_name=tag, assets=[asset])
+    this = dict(platform="macos", arch="arm64", version="0.4.0")
+    other = dict(platform="windows", arch="x64", version="9.0.0")
+    if name == api.WINDOWS:
+        this, other = other, this
+        this["version"], other["version"] = "0.4.0", "9.0.0"
+    def check(entries, *, corrupt=False):
+        raw = json.dumps(dict(schema=1, kind="release-inventory", batch=tag, platforms=entries)).encode()
+        asset.update(size=len(raw), digest="sha256:" + hashlib.sha256(raw).hexdigest())
+        responses = {api.LATEST: json.dumps(meta).encode(), url: raw + (b" " if corrupt else b"")}
+        monkeypatch.setattr(api, "_get", lambda u: io.BytesIO(responses[u]))
+        return api.check_latest()
+
+    assert check([other, this]) is None
+    assert check([dict(this, version="0.3.2")]) is None
+    for invalid in ([other], [this, this], [dict(this, arch="other")], [dict(this, version="bad")]):
+        with pytest.raises(api.UpdateError):
+            check(invalid)
+    with pytest.raises(api.UpdateError):
+        check([this], corrupt=True)
 
 
 def test_zip_traversal_refused_before_extraction(tmp_path, monkeypatch):
@@ -213,7 +251,7 @@ def test_bad_download_keeps_installed_file_and_cleans_stage(tmp_path, monkeypatc
     monkeypatch.setattr(install, "installation", lambda: exe)
     monkeypatch.setattr(install, "platform_asset", lambda: api.WINDOWS)
     monkeypatch.setattr(api, "_get", lambda _: io.BytesIO(b"modified"))
-    release = api.Release("2.0.0", api.WINDOWS, 8, "a" * 64)
+    release = api.Release("2.0.0", api.WINDOWS, 8, "a" * 64, "v2.0.0")
     with pytest.raises(api.UpdateError):
         install.prepare(release, Mock())
     assert exe.read_bytes() == b"original"

@@ -261,7 +261,7 @@ class LlamaServerManager:
                 "-m", str(model),
                 "--host", "127.0.0.1",
                 "--port", str(port),
-                "-c", "1024",
+                "-c", "6144",  # Room for the per-card Unicode prompt, utterance and translation.
                 "-t", str(self.threads),
                 "--parallel", "1",
                 "--no-webui",

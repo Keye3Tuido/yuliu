@@ -11,7 +11,16 @@ RUNTIME_URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sh
 RUNTIME_SHA = "f173fd0253aba5a2258816a72dc2789e34f9a7ac27d29994e347adb9bdfe7305"
 HEADER_SHA = "584fab7e0a2e5efc2655fcf181f5949bf2fb506fbec0994c042cdf57b3ed277b"
 MODEL_NAME = "x-asr-480ms-zh-en-punct"
-MODEL = Path(os.getenv("YULIU_ASR_DIR", Path.home() / "Library/Application Support/Yuliu/models/asr" / MODEL_NAME))
+SENSEVOICE_PACK = "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17"
+SENSEVOICE_URL = f"https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/{SENSEVOICE_PACK}.tar.bz2"
+SENSEVOICE_ARCHIVE = (163002883, "7d1efa2138a65b0b488df37f8b89e3d91a60676e416f515b952358d83dfd347e")
+SENSEVOICE_FILES = {
+    "model.int8.onnx": (239233841, "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51"),
+    "tokens.txt": (315894, "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc"),
+}
+MODELS = Path.home() / "Library/Application Support/Yuliu/models"
+MODEL = Path(os.getenv("YULIU_ASR_DIR", MODELS / "asr" / MODEL_NAME))
+LLM_DIR = Path(os.getenv("YULIU_LLM_DIR", MODELS / "llm"))
 SDK = Path(os.getenv("ANDROID_HOME", Path.home() / "Library/Android/sdk"))
 NDK = Path(os.getenv("ANDROID_NDK_HOME", SDK / "ndk/27.2.12479018"))
 PLATFORM = SDK / "platforms/android-35/android.jar"
@@ -147,6 +156,51 @@ def native(lib):
         "-Wl,-z,max-page-size=16384", "-Wl,--no-undefined", "-o", lib / "librecognizer.so")
 
 
+def verify_model(path, size, sha256):
+    if not path.is_file() or path.stat().st_size != size or digest(path) != sha256:
+        raise ValueError(f"Missing or invalid model (size/SHA-256): {path}")
+
+
+def sensevoice_assets(work):
+    supplied = os.getenv("YULIU_SENSEVOICE_DIR")
+    directory = Path(supplied) if supplied else work / "sensevoice"
+    if not supplied:
+        archive = DEPS / (SENSEVOICE_PACK + ".tar.bz2")
+        if not archive.exists():
+            pending = work / "sensevoice.tar.bz2"
+            run("curl", "-fsSL", "--proto", "=https", "--proto-redir", "=https",
+                "--connect-timeout", "25", "--max-time", "600", "--retry", "2",
+                "--max-filesize", SENSEVOICE_ARCHIVE[0], SENSEVOICE_URL, "-o", pending)
+            verify_model(pending, *SENSEVOICE_ARCHIVE)
+            pending.replace(archive)
+        else:
+            verify_model(archive, *SENSEVOICE_ARCHIVE)
+        directory.mkdir()
+        # Only stream the two pinned regular files into fresh, fixed destinations.
+        members = {f"{SENSEVOICE_PACK}/{name}": name for name in SENSEVOICE_FILES}
+        with tarfile.open(archive, "r|bz2") as tar:
+            for entry in tar:
+                name = members.get(entry.name)
+                if name is None:
+                    continue
+                if not entry.isfile() or entry.size != SENSEVOICE_FILES[name][0]:
+                    raise ValueError(f"Invalid SenseVoice archive member: {name}")
+                with tar.extractfile(entry) as src, (directory / name).open("xb") as dst:
+                    shutil.copyfileobj(src, dst)
+    files = []
+    for name, spec in SENSEVOICE_FILES.items():
+        verify_model(directory / name, *spec)
+        files.append(directory / name)
+    return files
+
+
+def bundle_sensevoice(apk, files):
+    for path in files:
+        apk.write(path, "assets/sensevoice/" + path.name, compress_type=zipfile.ZIP_DEFLATED)
+    manifest = "".join(f"{sha} {name}\n" for name, (_, sha) in SENSEVOICE_FILES.items())
+    apk.writestr("assets/sensevoice/model.sha256", manifest, compress_type=zipfile.ZIP_DEFLATED)
+
+
 def model_assets(work):
     # Reuse the desktop checksums without importing the desktop GUI or model downloader.
     sys.path.insert(0, str(ROOT / "src"))
@@ -160,21 +214,28 @@ def model_assets(work):
     wanted = {Path(m.path).name: m.sha256 for m in ASR_MODEL.files}
     if set(wanted) != set(MODEL_FILES):
         raise ValueError("The bundled model must match the native transducer config")
-    lines = []
-    for name in MODEL_FILES:
-        if digest(MODEL / name) != wanted[name]:
-            raise ValueError(f"Invalid model: {name}")
-        lines.append(f"{wanted[name]} {name}")
+    if len(LLM_MODEL.files) != 1 or not LLM_MODEL.files[0].name.endswith(".gguf"):
+        raise ValueError("The bundled corrector requires a single GGUF")
+    weights = []
+    for directory, spec in ((MODEL, ASR_MODEL), (LLM_DIR, LLM_MODEL)):
+        for asset in spec.files:
+            path = directory / asset.name
+            verify_model(path, asset.size, asset.sha256)
+            weights.append(path)
+    # The recognizer consumes this legacy ASR-only manifest in its original order.
+    lines = [f"{wanted[name]} {name}" for name in MODEL_FILES]
     (work / "model.sha256").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return weights
 
 
 def package(work, ks, password):
     compiled, dex, lib = work / "classes", work / "dex", work / "lib" / ARM
     for d in (compiled, dex, lib):
         d.mkdir(parents=True)
+    weights = model_assets(work)
+    sensevoice = sensevoice_assets(work)
     native(lib)
     license_file = build_corrector(lib)
-    model_assets(work)
     run("javac", "-encoding", "UTF-8", "--release", "11", "-cp", PLATFORM, "-d", compiled,
         *sorted((SRC / "java").rglob("*.java")))
     run(BT / "d8", "--lib", PLATFORM, "--min-api", "29", "--output", dex, *sorted(compiled.rglob("*.class")))
@@ -190,8 +251,11 @@ def package(work, ks, password):
         apk.write(dex / "classes.dex", "classes.dex")
         for so in sorted(lib.glob("*.so")):
             apk.write(so, str(so.relative_to(work)))
-        for name in MODEL_FILES:
-            apk.write(MODEL / name, "assets/" + name)
+        for weight in weights:
+            apk.write(weight, "assets/" + weight.name, compress_type=zipfile.ZIP_DEFLATED)
+        bundle_sensevoice(apk, sensevoice)
+        for notice in ("models-Apache-2.0.txt", "models-NOTICE.txt", "SenseVoice-MODEL_LICENSE.md"):
+            apk.write(ROOT / "android" / "licenses" / notice, "assets/" + notice)
         apk.write(work / "model.sha256", "assets/model.sha256")
         apk.write(work / "models.json", "assets/models.json")
         apk.write(license_file, "assets/llama-LICENSE.txt")

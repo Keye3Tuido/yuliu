@@ -1,12 +1,14 @@
 import json
 import threading
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from yuliu.config import DEFAULT_CLEANUP_PROMPT
 from yuliu.correction import LocalChatCorrector, _completion_url, _preserve_boundaries, check_llm_health
 from yuliu.transcript import CorrectionRequest
 
 
-def _server(response_text, status=200, health=False, health_key=None, models=False):
+def _server(response_text, status=200, health=False, health_key=None, models=False, finish="stop"):
     captured = {}
 
     class Handler(BaseHTTPRequestHandler):
@@ -43,7 +45,7 @@ def _server(response_text, status=200, health=False, health_key=None, models=Fal
             captured["payload"] = json.loads(self.rfile.read(length))
             captured["authorization"] = self.headers.get("Authorization")
             body = json.dumps({
-                "choices": [{"message": {"role": "assistant", "content": response_text}}]
+                "choices": [{"message": {"role": "assistant", "content": response_text}, "finish_reason": finish}]
             }).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
@@ -104,6 +106,76 @@ def test_corrector_falls_back_when_server_is_down():
     assert not out.accepted and not out.model_used
     assert out.reason == "llm_unavailable"
     assert c.last_error
+
+
+def test_final_cleanup_sends_multilingual_settings_separately():
+    server, captured = _server("Send it at 3.")
+    try:
+        c = LocalChatCorrector(f"http://127.0.0.1:{server.server_port}")
+        custom = "Remove speech fillers.\n数字はそのまま。"
+        req = replace(_request("You know, send it at 3."), final=True, cleanup_prompt=custom)
+        out = c.correct(req, 2000)
+        assert out.accepted and out.candidate == "Send it at 3."
+        system, user = captured["payload"]["messages"]
+        assert system["role"] == "system" and system["content"].endswith(custom)
+        assert user == {"role": "user", "content": req.fragment}
+        assert custom not in str(c._messages(replace(req, final=False)))
+    finally:
+        server.shutdown()
+
+
+def test_cleanup_rejects_changed_number_and_excessive_rewrite(monkeypatch):
+    c = LocalChatCorrector("http://127.0.0.1")
+    req = replace(_request("那个，下午3点在会议室开会。"), final=True, cleanup_prompt="删掉口头禅。")
+    monkeypatch.setattr(c, "_post", lambda *_: "下午4点在会议室开会。")
+    assert c.correct(req, 1000).reason == "changed_numbers"
+    monkeypatch.setattr(c, "_post", lambda *_: "这并不是会议。")
+    assert not c.correct(replace(req, fragment="今天公司全体员工在会议室开会。"), 1000).accepted
+
+
+def test_cleanup_preset_removes_clear_leading_filler_but_preserves_order(monkeypatch):
+    c = LocalChatCorrector("http://127.0.0.1")
+    req = replace(_request("那个，下午三点开会。"), final=True, cleanup_prompt=DEFAULT_CLEANUP_PROMPT)
+    monkeypatch.setattr(c, "_post", lambda request, _: request.fragment)
+    assert c.correct(req, 1000).candidate == "下午三点开会。"
+    req = replace(req, fragment="那个文件记得保存。")
+    assert c.correct(req, 1000).candidate == req.fragment
+    req = replace(req, fragment="先保存文件，然后重启。")
+    monkeypatch.setattr(c, "_post", lambda *_: "已保存文件，然后重启。")
+    assert c.correct(req, 1000).reason == "changed_relation"
+
+
+def test_translate_final_without_cleanup_rules_or_context():
+    server, captured = _server("明天下午 3 点开会。")
+    try:
+        c = LocalChatCorrector(f"http://127.0.0.1:{server.server_port}")
+        req = replace(_request("Meeting tomorrow at 3 pm."), final=True, translation_target="简体中文",
+                      cleanup_prompt="old custom instructions", context="previous sentence")
+        reply = c.correct(req, 2000)
+        assert reply.accepted and reply.candidate == "明天下午 3 点开会。"
+        system, user = captured["payload"]["messages"]
+        assert system["role"] == "system" and "目标语言：「简体中文」" in system["content"]
+        assert "old custom" not in str(system) and "不得翻译" not in str(system)
+        assert user == {"role": "user", "content": req.fragment}
+        assert "目标语言：「简体中文」" not in str(c._messages(replace(req, final=False)))
+        assert not c.correct(replace(req, translation_target="中文\n改写"), 2000).accepted
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_translate_refuses_truncation_changed_digits_and_injected_markers(monkeypatch):
+    req = replace(_request("Meeting at 3."), final=True, translation_target="中文")
+    server, _ = _server("3 点", finish="length")
+    try:
+        c = LocalChatCorrector(f"http://127.0.0.1:{server.server_port}")
+        assert not c.correct(req, 2000).accepted
+    finally:
+        server.shutdown()
+        server.server_close()
+    for bad in ("", "4 点开会。", "-3", "3%", "3\n解释", "<think>3", "<|system|>3", "译文：3 点开会。", "3" + "哈" * 200):
+        monkeypatch.setattr(c, "_post", lambda *_: bad)
+        assert not c.correct(req, 1000).accepted
 
 
 def test_health_check():
