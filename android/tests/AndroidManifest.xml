@@ -1,0 +1,5 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="io.yuliu.mobile.test">
+    <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35"/>
+    <instrumentation android:name="io.yuliu.mobile.Smoke" android:targetPackage="io.yuliu.mobile" android:label="语流离线实测"/>
+    <application android:label="本地听写合成语音验证" android:allowBackup="false"/>
+</manifest>

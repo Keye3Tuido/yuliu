@@ -9,5 +9,8 @@ components:
   - { name: packaging, layer: main, path: packaging }
   - { name: src-yuliu, layer: frameworks, path: src/yuliu }
   - { name: src-yuliu-system, layer: adapters, path: src/yuliu/system }
+  - { name: android-app-src-main-cpp, layer: frameworks, path: android/app/src/main/cpp }
+  - { name: android, layer: main, path: android }
+  - { name: android-app, layer: main, path: android/app }
 ignore: [scripts/**]
-tests: [tests/**]
+tests: [tests/**, android/tests/**]
