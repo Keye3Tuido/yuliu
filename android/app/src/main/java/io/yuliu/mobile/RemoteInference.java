@@ -51,7 +51,7 @@ final class RemoteInference {
                 .put("max_tokens",Proofread.tokenBudget(text.length(),translating)).put("stream",false);
         JSONObject choice=post("/chat/completions","application/json",request.toString().getBytes(StandardCharsets.UTF_8))
                 .getJSONArray("choices").getJSONObject(0);
-        if (translating && !choice.isNull("finish_reason") && !"stop".equals(choice.optString("finish_reason"))) return "";
+        if (!choice.isNull("finish_reason") && !"stop".equals(choice.optString("finish_reason"))) return "";
         Object content=choice.getJSONObject("message").opt("content");
         return content instanceof String ? (String)content : "";
     }

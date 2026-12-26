@@ -18,6 +18,11 @@ _FILLER_START = re.compile(r"^(?:(?:嗯+|呃+|额+)[，,、。．.\s]*)+")
 _FILLER_BETWEEN = re.compile(r"([，。！？；：、])(?:嗯+|呃+|额+)([，。！？；：、])")
 _FILLER_END = re.compile(r"[，,、]?\s*(?:嗯+|呃+|额+)\s*$")
 _FENCE = chr(96) * 3
+MAX_FRAGMENT_CHARS = 64
+_BREAKS = "，。！？；：、,.!?;:"
+_TOKEN_CHAR = re.compile(r"[A-Za-z0-9_]")
+_TIME_END = re.compile(r"(?:上午|下午|晚上|中午|凌晨)?[0-9零〇一二三四五六七八九十两点时分半秒年月日号:：]+$")
+_PUNCT_MAP = str.maketrans("。！？，；：", ".!?,;:")
 
 
 def _strip_fillers(text: str) -> str:
@@ -186,58 +191,78 @@ class TranscriptState:
         self.corrected = ""
         self.in_flight: CorrectionRequest | None = None
         self._final_mode = False
-        self._last_raw = ""
         self._changed_at = 0.0
         self._next_id = 1
-        self._last_request_at = 0.0
+        # Monotonic (first seen, raw end) snapshots of the unstable suffix.
+        self._pending: list[tuple[float, int]] = []
+        self._held = 0
+        # Raw and rendered offsets differ after translation or cleanup.
+        self._boundaries: list[tuple[int, int]] = [(0, 0)]
 
     # -- ASR updates -----------------------------------------------------
     def update_raw(self, text: str, now: float) -> bool:
         text = text or ""
         if text == self.raw:
             return False
-        old = self.raw
         common = 0
-        limit = min(len(old), len(text))
-        while common < limit and old[common] == text[common]:
+        for before, after in zip(self.raw, text):
+            if before != after:
+                break
             common += 1
-        if common < self.corrected_len:
-            # An ASR revision touched text already rewritten by the model.
-            # Mapping through an arbitrary AI edit is unsafe; re-earn the
-            # prefix and correct it again.
-            self.corrected_len = 0
-            self.corrected = ""
-            self.stable_len = 0
-            self.in_flight = None
-        else:
-            if self.stable_len > common:
-                self.stable_len = max(self.corrected_len, common)
-            if self.in_flight is not None and self.in_flight.raw_end > common:
-                self.in_flight = None
         self.raw = text
-        self._last_raw = text
+        # A replaced separator can extend a previously complete word.
+        if (common == self.corrected_len and 0 < common < len(text)
+                and self._token_at(common - 1) and self._token_at(common)):
+            common -= 1
+        if common < self.corrected_len:
+            # Never slice a translation at a raw character index. Only replay
+            # the touched segment and its successors, not the entire session.
+            while self._boundaries[-1][0] > common:
+                self._boundaries.pop()
+            self.corrected_len, rendered = self._boundaries[-1]
+            self.corrected = self.corrected[:rendered]
+            self.stable_len = self._held = self.corrected_len
+        self.stable_len = min(self.stable_len, common)
+        self._held = min(self._held, common)
+        while self._pending and self._pending[-1][1] >= common:
+            seen, _ = self._pending.pop()
+            if (self._pending[-1][1] if self._pending else self._held) < common:
+                self._pending.append((seen, common))
+                break
+        if len(text) > (self._pending[-1][1] if self._pending else self._held):
+            self._pending.append((now, len(text)))
+        self.stable_len = self._word_boundary(self.stable_len)
+        if self.in_flight and self.in_flight.raw_end > self.stable_len:
+            self.in_flight = None
         self._changed_at = now
         return True
 
     def tick(self, now: float) -> bool:
-        """Promote a prefix that has stayed unchanged for the hold window."""
-        if not self.raw:
-            return False
-        if self._last_raw != self.raw:
-            self._last_raw = self.raw
-            self._changed_at = now
-            return False
-        if (now - self._changed_at) * 1000.0 < self.stable_hold_ms:
-            return False
-        candidate = len(self.raw)
-        # Do not hand an incomplete Latin word to the proofreader.
-        match = re.search(r"[A-Za-z0-9_]+$", self.raw)
-        if match and not self._final_mode:
-            candidate = match.start()
+        """Age each prefix independently, even if ASR never stops appending."""
+        while self._pending and now >= self._pending[0][0] + self.stable_hold_ms / 1000:
+            _, self._held = self._pending.pop(0)
+        candidate = self._held
+        if not self._final_mode:
+            candidate = self._word_boundary(candidate)
         if candidate <= self.stable_len:
             return False
         self.stable_len = candidate
         return True
+
+    def _token_at(self, index: int) -> bool:
+        # Decimal points, times and host names are not sentence boundaries.
+        return bool(_TOKEN_CHAR.fullmatch(self.raw[index]) or (
+            self.raw[index] in ".,:/@-'" and 0 < index < len(self.raw) - 1
+            and _TOKEN_CHAR.fullmatch(self.raw[index - 1])
+            and _TOKEN_CHAR.fullmatch(self.raw[index + 1])))
+
+    def _word_boundary(self, end: int) -> int:
+        # A trailing ASCII token may still grow. Do not split it at a hold
+        # boundary or at the per-request limit.
+        if end == len(self.raw) or self._token_at(end):
+            while end > self.corrected_len and self._token_at(end - 1):
+                end -= 1
+        return end
 
     def mark_final(self) -> None:
         self._final_mode = True
@@ -251,37 +276,102 @@ class TranscriptState:
     def final_complete(self) -> bool:
         return self._final_mode and self.in_flight is None and self.corrected_len >= self.stable_len
 
+    def _translation_end(self, end: int, now: float, final: bool) -> int:
+        """Prefer full sentences. Keep context on both sides of a forced split."""
+        start = self.corrected_len
+        if final and end == len(self.raw):
+            return end
+        # Keep at least eight characters for the next request on a hard cap.
+        if end < len(self.raw) and len(self.raw) - end < 8 and self.stable_len > end:
+            earlier = self._word_boundary(len(self.raw) - 8)
+            if earlier > start:
+                end = earlier
+        sentence = clause = start
+        count = 0
+        for i in range(start, end):
+            ch = self.raw[i]
+            count += ch.isalnum()
+            if ch in _BREAKS and not self._token_at(i):
+                if ch in "。！？.!?" and count >= 2:
+                    sentence = i + 1
+                elif ch in "，；,;" and count >= 8:
+                    clause = i + 1
+        if sentence > start:
+            return sentence
+        if clause > start:
+            return clause
+        if end == len(self.raw) and now >= self._changed_at + 0.8 and count >= 8:
+            if not _TIME_END.search(self.raw[start:end]):
+                return end
+        # Continuous unpunctuated speech: hold the tail rather than sending
+        # every newly stable word. Avoid leaving a numeric expression split.
+        if end == self.stable_len:
+            if count < 32:
+                return start
+            end = self._word_boundary(end - 8)
+        match = _TIME_END.search(self.raw[start:end])
+        if match and match.start() > 0:
+            end = start + match.start()
+        return end
+
+    def _repeated_boundary(self, tail: str) -> bool:
+        if not self.corrected or not tail or tail[0] not in _BREAKS:
+            return False
+        if self.raw[self.corrected_len - 1] in _BREAKS:
+            return False
+        if self._translation_target:
+            return self.corrected[-1].translate(_PUNCT_MAP) == tail[0].translate(_PUNCT_MAP)
+        return self.corrected[-1] == tail[0]
+
     # -- correction requests --------------------------------------------
     def next_request(self, generation: int, now: float, *, final: bool = False) -> CorrectionRequest | None:
-        if self.in_flight is not None or (not final and (self._cleanup_prompt or self._translation_target)):
-            return None
         if final:
             self.mark_final()
-        if self.stable_len <= self.corrected_len:
+        if self.in_flight is not None:
             return None
-        raw_piece = self.raw[self.corrected_len:self.stable_len]
-        raw_end = self.stable_len
-        if not final:
-            # Prefer a real phrase boundary inside the stable prefix instead of
-            # letting the minimum-length shortcut split a phrase in the middle.
-            punct_positions = [i for i, ch in enumerate(raw_piece) if ch in "，。！？；：、,.!?;:"]
-            if punct_positions and punct_positions[-1] > 0:
-                raw_end = self.corrected_len + punct_positions[-1] + 1
-            else:
-                prepared_try = normalize_fragment(raw_piece, strip=True)
-                nonspace = len(re.sub(r"\s", "", prepared_try))
-                if nonspace < self.min_correction_chars:
+        while self.corrected_len < self.stable_len:
+            start = self.corrected_len
+            if self._translation_target and self._repeated_boundary(self.raw[start]):
+                self._commit(start + 1, "")
+                continue
+            end = min(start + MAX_FRAGMENT_CHARS, self.stable_len)
+            if end < self.stable_len:
+                end = self._word_boundary(end)
+                if end == start:
+                    # An oversized identifier is safer left verbatim than
+                    # split into words or sent as an unbounded final request.
+                    while end < self.stable_len and self._token_at(end):
+                        end += 1
+                    self._commit(end, self.raw[start:end])
+                    continue
+            part = self.raw[start:end]
+            if self._translation_target:
+                end = self._translation_end(end, now, final)
+                if end <= start:
                     return None
-        raw_piece = self.raw[self.corrected_len:raw_end]
-        prepared = normalize_fragment(raw_piece, strip=True)
-        if not prepared:
-            self.corrected_len = raw_end
+            elif not final or end < self.stable_len:
+                punctuation = max((i for i, ch in enumerate(part)
+                                   if ch in _BREAKS and not self._token_at(start + i)), default=-1)
+                if punctuation > 0:
+                    end = start + punctuation + 1
+            prepared = normalize_fragment(self.raw[start:end])
+            if not prepared or not prepared.strip(_BREAKS):
+                self._commit(end, prepared)
+                continue
+            if not self._translation_target and not final and end == self.stable_len and prepared[-1] not in _BREAKS:
+                threshold = self.min_correction_chars
+                if now >= self._changed_at + 0.350:
+                    threshold = min(threshold, 4)
+                if len(prepared.replace(" ", "")) < min(threshold, MAX_FRAGMENT_CHARS):
+                    return None
+            break
+        else:
             return None
         request = CorrectionRequest(
             id=self._next_id,
             generation=generation,
             raw_start=self.corrected_len,
-            raw_end=raw_end,
+            raw_end=end,
             fragment=prepared,
             context=self.corrected[-self.context_chars:],
             final=bool(final),
@@ -291,7 +381,6 @@ class TranscriptState:
         )
         self._next_id += 1
         self.in_flight = request
-        self._last_request_at = now
         return request
 
     def accept_correction(self, request_id: int, generation: int, candidate: str | None, *, accepted: bool) -> bool:
@@ -309,8 +398,7 @@ class TranscriptState:
             piece = normalize_fragment(clean_model_output(candidate), strip=True)
         else:
             piece = req.fragment
-        self.corrected = join_text(self.corrected, piece)
-        self.corrected_len = req.raw_end
+        self._commit(req.raw_end, piece or req.fragment)
         self.in_flight = None
         return True
 
@@ -322,16 +410,28 @@ class TranscriptState:
         self.in_flight = None
         if req.raw_start == self.corrected_len and req.raw_end <= len(self.raw):
             if normalize_fragment(self.raw[req.raw_start:req.raw_end], strip=True) == req.fragment:
-                self.corrected = join_text(self.corrected, req.fragment)
-                self.corrected_len = req.raw_end
+                self._commit(req.raw_end, req.fragment)
         return req
+
+    def _commit(self, end: int, piece: str) -> None:
+        self.corrected = self._join(piece)
+        self.corrected_len = end
+        self._boundaries.append((end, len(self.corrected)))
+
+    def _join(self, tail: str) -> str:
+        # ASR may append punctuation after the model already supplied it.
+        if self._repeated_boundary(tail):
+            tail = tail[1:]
+        if self.corrected.endswith((".", "?", "!", ",", ":", ";")) and tail and _is_ascii_alnum(tail[0]):
+            return self.corrected + " " + tail
+        return join_text(self.corrected, tail)
 
     @property
     def display(self) -> str:
         if not self.raw:
             return ""
         tail = normalize_fragment(self.raw[self.corrected_len:], strip=False)
-        return join_text(self.corrected, tail).strip()
+        return self._join(tail).strip()
 
     def snapshot(self) -> dict[str, object]:
         return {

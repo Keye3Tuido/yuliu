@@ -28,7 +28,8 @@ public final class InputTest {
         @Override public boolean select(int left, int right) {
             selections++;
             if (rejectSelect) return false;
-            assert left == 1 && right == value.length() - 1;
+            assert left >= 1 && left < right && right == value.length() - 1;
+            assert !Character.isLowSurrogate(value.charAt(left));
             start = left; end = right;
             return true;
         }
@@ -119,6 +120,63 @@ public final class InputTest {
         assert f.session.send("不重复") && f.commits == 1 && f.selections == 0;
     }
 
+    private static void streamingSuffix() {
+        String prefix = "第一段整理完成。".repeat(80);
+        Field f = new Field(false, false);
+        assert f.session.preview(prefix + "😀旧句");
+        f.report();
+        assert f.session.preview(prefix + "😁新句");
+        assert f.start == 1 + prefix.length() && f.end == f.start + 4;
+        assert f.session.preview(prefix + "😁新句续写");
+        f.report();
+        f.report();
+        assert f.value.toString().equals("甲" + prefix + "😁新句续写乙");
+        assert f.session.preview(prefix + "😁新句修订");
+        assert f.start == 1 + prefix.length() + 4;
+        assert f.session.send(prefix + "😁终稿"); // Revises an earlier word while selection is pending.
+        f.report();
+        assert f.start == 1 + prefix.length() + 2 && f.commits == 2;
+        f.report();
+        assert f.value.toString().equals("甲" + prefix + "😁终稿乙") && f.commits == 3;
+        f.report();
+        assert !f.session.preview("迟到");
+
+        f = new Field(false, true);
+        assert f.session.preview("保留前文草稿");
+        f.report();
+        assert f.session.send("保留前文");
+        assert f.start == 5;
+        f.report();
+        assert f.value.toString().equals("甲保留前文乙");
+
+        f = new Field(false, true);
+        assert f.session.preview("保留原文");
+        f.report();
+        assert f.session.preview("保留改写");
+        assert f.session.send("保留原文"); // The final reverted while the suffix was being selected.
+        f.report();
+        assert f.start == f.end && f.value.toString().equals("甲保留原文乙");
+        assert f.commits == 2 && f.selections == 1;
+
+        f = new Field(false, true);
+        assert f.session.preview("原文末句");
+        f.report();
+        assert f.session.preview("原文修正");
+        f.start = 1; // Entire session selected instead of the requested suffix.
+        f.report();
+        assert f.interruptions == 1 && f.commits == 1 && !f.session.send("原文定稿");
+
+        f = new Field(false, true);
+        assert f.session.preview("原文末句");
+        f.report();
+        assert f.session.preview("原文修正");
+        f.session.cancel();
+        f.report();
+        assert f.start == 1 && f.selections == 2 && f.commits == 1;
+        f.report();
+        assert f.value.toString().equals("甲乙");
+    }
+
     private static void firstFocus() {
         // Android can deliver a valid initial caret but no onUpdateSelection until the first edit.
         Field first = new Field(false, false);
@@ -142,10 +200,16 @@ public final class InputTest {
         EditorSession pending = EditorSession.start(late, () -> late.interruptions++, -1, -1, false);
         assert EditorSession.begin() == pending;
         assert !pending.preview("位置未知") && late.commits == 0;
+        assert !pending.preview("在座") && late.commits == 0;
         pending.selection(-1, -1, 1, 1, -1, -1);
-        assert pending.preview("就绪") && late.value.toString().equals("甲就绪乙");
+        assert late.value.toString().equals("甲在座乙");
         pending.selection(1, 1, 3, 3, -1, -1);
-        assert pending.send("就绪") && late.commits == 1;
+        assert pending.preview("在做");
+        assert late.start == 2 && late.end == 3;
+        pending.selection(3, 3, 2, 3, -1, -1);
+        pending.selection(2, 3, 3, 3, -1, -1);
+        assert pending.send("在做") && late.commits == 2;
+        assert late.value.toString().equals("甲在做乙");
     }
 
     private static void ownershipLost() {
@@ -295,6 +359,7 @@ public final class InputTest {
         imePreview();
         firstFocus();
         directPreview();
+        streamingSuffix();
         ownershipLost();
         finalOnly();
         delayedFinal();

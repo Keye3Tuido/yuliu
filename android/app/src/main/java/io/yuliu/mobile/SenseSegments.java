@@ -14,6 +14,8 @@ final class SenseSegments implements AutoCloseable {
     private final ExecutorService worker=Executors.newSingleThreadExecutor(r->new Thread(r,"sensevoice"));
     private final ArrayList<Future<String>> pending=new ArrayList<>();
     private int size, quiet;
+    private final StringBuilder result=new StringBuilder();
+    private String snapshot="";
 
     SenseSegments(Decoder decoder,Runnable release) { this.decoder=decoder; this.release=release; }
 
@@ -39,22 +41,34 @@ final class SenseSegments implements AutoCloseable {
         size=quiet=0;
     }
 
+    private void collect(long deadline,boolean wait) throws Exception {
+        while (!pending.isEmpty()) {
+            Future<String> job=pending.get(0);
+            if (!wait && !job.isDone()) return;
+            String text=job.get(Math.max(0,deadline-System.nanoTime()),TimeUnit.NANOSECONDS).trim();
+            pending.remove(0);
+            if (text.isEmpty()) continue;
+            if (result.length()>0 && text.charAt(0)<128) result.append((char)32);
+            result.append(text);
+            if (result.length()>8192) throw new IllegalStateException("识别结果过长");
+            snapshot=result.toString();
+        }
+    }
+
+    String preview() throws Exception {
+        collect(0,false);
+        return snapshot;
+    }
+
     String finish() throws Exception {
-        StringBuilder result=new StringBuilder();
-        long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(15);
         try {
-            for (Future<String> job:pending) {
-                String text=job.get(Math.max(0,deadline-System.nanoTime()),TimeUnit.NANOSECONDS).trim();
-                if (text.isEmpty()) continue;
-                if (result.length()>0 && text.charAt(0)<128) result.append(' ');
-                result.append(text);
-                if (result.length()>8192) throw new IllegalStateException("识别结果过长");
-            }
-            return result.toString();
+            collect(System.nanoTime()+TimeUnit.SECONDS.toNanos(15),true);
+            return snapshot;
         } finally { reset(); }
     }
 
     void reset() {
+        result.setLength(0); snapshot="";
         for (Future<String> job:pending) job.cancel(false);
         pending.clear();
         Arrays.fill(buffer,0,size,(short)0);

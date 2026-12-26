@@ -72,6 +72,14 @@ def test_multiple_or_inconsistent_selections(ranges):
     assert mac.get_caret().selection is None
 
 
+def test_mac_plural_range_without_primary_supports_revisions():
+    mac = adapter(None)
+    mac._as.attrs["AXSelectedTextRanges"] = [(13, 0)]
+    assert mac.get_caret().insertion_index == 13
+    mac._as.attrs["AXSelectedTextRanges"] = [(13, 0), (15, 0)]
+    assert mac.get_caret().insertion_index is None
+
+
 def test_range_object_and_missing_visual_anchor():
     class Range:
         location = 4

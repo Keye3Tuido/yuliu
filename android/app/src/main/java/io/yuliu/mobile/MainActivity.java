@@ -307,7 +307,7 @@ public final class MainActivity extends Activity {
     private void cardDetails(LinearLayout item,String kind,String id,String name) {
         boolean speech=ModelLibrary.ASR.equals(kind);
         String builtIn=speech && ModelLibrary.SENSE.equals(id)
-                ? "除普通话和英语外，还支持粤语、日语和韩语。单独使用时，松手或点按结束后输出整句。"
+                ? "除普通话和英语外，还支持粤语、日语和韩语。单独使用时，长语音分段显示，结束后补齐尾句。"
                 : speech
                 ? "识别中文（普通话）和英语，不保证识别粤语、日语或韩语。"
                 : "Qwen3.5 0.8B 可处理中文、英语、日语、韩语等多语言文本。不会增加语音识别语言，翻译质量因语言而异。";

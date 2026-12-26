@@ -88,6 +88,8 @@ class DictationController(QObject):
         self._pending_future: Future | None = None
         self._pending_request: CorrectionRequest | None = None
         self._pending_started_at = 0.0
+        self._segment_output = False
+        self._position_id: int | None = None
         self._writes_blocked = False
         self._llm_failures_this_session = 0
         self._tick_count = 0
@@ -221,6 +223,7 @@ class DictationController(QObject):
         self._generation += 1
         generation = self._generation
         cleanup, target_language = active_cleanup(self.config)
+        self._segment_output = bool(cleanup or target_language)
         self._transcript = TranscriptState(
             stable_hold_ms=self.config.stable_hold_ms,
             min_correction_chars=self.config.min_correction_chars,
@@ -233,7 +236,7 @@ class DictationController(QObject):
         self._activation = activation
         self._target = info
         self._preview = ""
-        self._expected = info.selection[0] if info.selection else 0
+        self._expected = info.insertion_index or 0
         self._capture = capture
         self._cancel_event = threading.Event()
         self._sentinel = object()
@@ -244,9 +247,10 @@ class DictationController(QObject):
         self._pending_future = None
         self._pending_request = None
         self._pending_started_at = 0.0
-        self._writes_blocked = False
+        self._position_id = info.position_id
+        self._writes_blocked = info.selection_blocked
         if info.selection is None:
-            self._writes_blocked = not info.collapsed
+            self._writes_blocked |= not (info.collapsed or info.append_only)
         elif info.selection[0] < 0 or info.selection[0] != info.selection[1]:
             self._writes_blocked = True
         self._llm_failures_this_session = 0
@@ -297,8 +301,12 @@ class DictationController(QObject):
         self._set_state(LISTENING)
         if self._writes_blocked:
             self.notice.emit("选区不明确，本次仅预览。可从主窗口复制结果。", "warn")
-        elif info.selection is None:
-            self.notice.emit("当前输入框不提供光标偏移，结束后仅尝试写入一次。", "info")
+        elif info.append_only:
+            self.notice.emit("输入框不提供选区信息，结束后只写入一次，不回删。", "info")
+        elif info.relative_caret:
+            self.notice.emit("正在聆听，逐字核对光标并原位修正。", "info")
+        elif info.insertion_index is None:
+            self.notice.emit("当前输入框仅追加稳定片段，不自动回删。", "info")
         elif activation == "hold":
             self.notice.emit("正在聆听。松开说话键结束。", "info")
         else:
@@ -389,9 +397,8 @@ class DictationController(QObject):
                 return
         if self.state == LISTENING:
             self._transcript.tick(now)  # type: ignore[union-attr]
-            # An offline result may replace the whole live transcript. Correct it only once.
-            if not self._offline_pass:
-                self._advance_corrections(now, final=False)
+            self._advance_corrections(now, final=False)
+            self._apply_desired()
         elif self.state == FINALIZING:
             if not self._final_event_received:
                 grace = OFFLINE_FINAL_GRACE_SECONDS if self._offline_pass else ASR_FINAL_GRACE_SECONDS
@@ -408,6 +415,7 @@ class DictationController(QObject):
                         self._finish_now()
                         return
                 else:
+                    self._advance_corrections(now, final=False)
                     return
             self._advance_corrections(now, final=True)
             if _now_seconds(now) >= self._final_hard_deadline:
@@ -465,10 +473,15 @@ class DictationController(QObject):
             return
         timeout_ms = (
             self.config.final_correction_timeout_ms
-            if final
+            if final or self._segment_output
             else self.config.correction_timeout_ms
         )
         for _ in range(4):
+            if self._pending_future is not None and state.in_flight is None:
+                # A newer ASR snapshot superseded this segment. Its late result
+                # must not displace a request for the revised prefix.
+                self._pending_future.cancel()
+                self._pending_future = self._pending_request = None
             if self._pending_future is not None:
                 if self._pending_future.done():
                     future = self._pending_future
@@ -501,13 +514,17 @@ class DictationController(QObject):
                         return
                 else:
                     return
-            if not self._llm_active():
+            if self._frozen or not self._llm_active():
                 return
             request = state.next_request(self._generation, time.monotonic(), final=final)
             if request is None:
                 return
             self._pending_request = request
             self._pending_started_at = time.monotonic()
+            if final:
+                # Apply the deadline to the current bounded fragment, not the
+                # entire remaining transcript. Each completion advances the prefix.
+                self._final_hard_deadline = self._pending_started_at + timeout_ms / 1000.0 + 0.8
             try:
                 self._pending_future = self._executor.submit(
                     self._corrector.correct, request, timeout_ms  # type: ignore[union-attr]
@@ -546,6 +563,8 @@ class DictationController(QObject):
             logger.info("correction_llm_unavailable generation=%s", self._generation)
             if self._llm_failures_this_session >= 2:
                 self.notice.emit("本地智能修正暂时不可用，已继续使用快速识别。", "info")
+        else:
+            self._llm_failures_this_session = 0
         self.correction_event.emit(bool(outcome.accepted), outcome.reason, float(outcome.latency_ms))
         logger.info(
             "correction_outcome accepted=%s reason=%s latency_ms=%.0f model_used=%s",
@@ -559,25 +578,58 @@ class DictationController(QObject):
         else:
             self._abort(message, "warn")
 
-    def _matches_position(self, info: CaretInfo) -> bool:
+    def _matches_position(self, info: CaretInfo, *, after_write: bool = False) -> bool:
         target = self._target
         if target is None or not target.token or info.token != target.token or not info.editable or info.secure:
             return False
+        if info.selection_blocked:
+            return False
+        if target.character_index is not None and target.selection is None:
+            return (info.selection is None and info.collapsed
+                    and info.character_index == self._expected)
         if target.selection is None:
-            # Without an offset, only a single final insertion at an unchanged,
-            # provably collapsed caret is possible. Never use pixels for deletion.
-            return (target.collapsed and info.collapsed and info.selection is None
-                    and target.anchor == info.anchor)
+            if info.selection is not None:
+                return False
+            if target.append_only:
+                return info.append_only
+            if not (target.collapsed and info.collapsed):
+                return False
+            if target.relative_caret and not info.relative_caret:
+                return False
+            if after_write:
+                self._position_id = info.position_id
+                self._target = info
+                return True
+            if self._position_id is not None:
+                return info.position_id == self._position_id
+            return target.anchor == info.anchor
         return info.selection == (self._expected, self._expected)
 
-    def _confirm_position(self) -> bool:
+    def _confirm_position(self, *, after_write: bool = False) -> bool:
         try:
             info = self.input.get_caret()
         except Exception:
             return False
-        if not self._matches_position(info):
+        if not self._matches_position(info, after_write=after_write):
             return False
         self.anchor_changed.emit(info.x, info.y, info.height)
+        return True
+
+    def _relative_edit(self, count: int, text: str) -> bool:
+        # No numeric offset: a confirmed forward step grants one backspace.
+        # Each deletion must return to the exact preceding UIA boundary.
+        for direction, chars in ((-1, range(count)), (1, text)):
+            for char in chars:
+                if direction < 0:
+                    self.input.delete_backward(1)
+                else:
+                    self.input.type_text(char)
+                info = self.input.get_caret()
+                if (info.position_step != direction or info.position_id is None
+                        or info.position_id == self._position_id
+                        or not self._matches_position(info, after_write=True)):
+                    return False
+                self.anchor_changed.emit(info.x, info.y, info.height)
         return True
 
     def _apply_desired(self, *, terminal: bool = False) -> None:
@@ -588,9 +640,23 @@ class DictationController(QObject):
         if self._preview != desired:
             self._preview = desired
             self.preview_changed.emit(desired)
-        if self._writes_blocked or desired == self._inserted or self._target is None:
+        if self._writes_blocked or self._target is None:
             return
-        if self._target.selection is None and not terminal:
+        # Translation can expand a short sentence into hundreds of characters.
+        # Commit completed segments instead of erasing the entire pending source.
+        if self._target.append_only and not terminal:
+            return
+        untracked = self._target.insertion_index is None and not self._target.relative_caret
+        if not terminal and (self._segment_output or untracked):
+            if self._llm_active():
+                desired = state.corrected
+            elif self._target.insertion_index is None:
+                desired = state.display if state.stable_len == len(state.raw) else self._inserted
+        if desired == self._inserted:
+            return
+        if untracked and not desired.startswith(self._inserted):
+            if terminal:
+                self._position_lost()
             return
         plan = compute_edit(self._inserted, desired)
         if plan.backspaces > MAX_BACKSPACES_PER_UPDATE:
@@ -604,25 +670,30 @@ class DictationController(QObject):
             return
         self._hotkeys.begin_injection()
         try:
-            # One physical backspace can consume an entire grapheme. Check each
-            # result before sending another key, including the replacement text.
-            for char in reversed(self._inserted[-plan.backspaces:] if plan.backspaces else ""):
-                if self._target.selection is None:
+            if self._target.relative_caret:
+                if not self._relative_edit(plan.backspaces, plan.text):
                     self._position_lost()
                     return
-                self._expected -= 2 if ord(char) > 0xffff else 1
-                if self._expected < self._target.selection[0]:
-                    self._position_lost()
-                    return
-                self.input.delete_backward(1)
-                if not self._confirm_position():
-                    self._position_lost()
-                    return
-            if plan.text:
-                self.input.type_text(plan.text)
-                if self._target.selection is not None:
-                    self._expected += len(plan.text.encode("utf-16-le")) // 2
+            else:
+                # One physical backspace can consume an entire grapheme. Check each
+                # result before sending another key, including the replacement text.
+                for char in reversed(self._inserted[-plan.backspaces:] if plan.backspaces else ""):
+                    if self._target.insertion_index is None:
+                        self._position_lost()
+                        return
+                    self._expected -= self._target.units(char)
+                    if self._expected < self._target.insertion_index:
+                        self._position_lost()
+                        return
+                    self.input.delete_backward(1)
                     if not self._confirm_position():
+                        self._position_lost()
+                        return
+                if plan.text:
+                    self.input.type_text(plan.text)
+                    if self._target.insertion_index is not None:
+                        self._expected += self._target.units(plan.text)
+                    if not self._confirm_position(after_write=True):
                         self._position_lost()
                         return
         except Exception as exc:
@@ -672,8 +743,7 @@ class DictationController(QObject):
     def _finish_now(self) -> None:
         if self.state == IDLE:
             return
-        if self._target is not None and self._target.selection is None:
-            self._apply_desired(terminal=True)
+        self._apply_desired(terminal=True)
         now = time.monotonic()
         if self._stop_requested_at is not None:
             self._metrics["total_after_stop_ms"] = (now - self._stop_requested_at) * 1000.0

@@ -681,7 +681,7 @@ class MainWindow(QMainWindow):
         if state == "listening":
             set_inline_status(self.state_pill, "● 正在聆听", "info")
             self.state_title.setText("正在聆听…")
-            timing = "结束后显示整句文字" if self.base_config.asr_mode == "sensevoice" else "实时显示文字"
+            timing = "长语音分段显示文字" if self.base_config.asr_mode == "sensevoice" else "实时显示文字"
             self.state_desc.setText(f"请自然说话，{timing}。再次按快捷键或松开长按键即可结束。")
             self.hero_orb.set_mode("listening")
         elif state == "finalizing":

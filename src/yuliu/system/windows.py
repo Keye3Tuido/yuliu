@@ -91,29 +91,88 @@ _user32.SendMessageTimeoutW.argtypes = [
 _user32.SendMessageTimeoutW.restype = ctypes.c_ssize_t
 
 
-def _native_selection(ctrl: object, focus: int) -> tuple[int, int] | None:
+def _native_selection(hwnd: int, focus: int) -> tuple[int, int] | None:
     # UIA TextPattern bounds are pixels. Its Character unit can be a grapheme,
     # not a UTF-16 offset. Never fetch text to reconstruct an index.
-    try:
-        if not focus or int(ctrl.NativeWindowHandle or 0) != focus:
-            return None
-        name = ctypes.create_unicode_buffer(64)
-        if not _user32.GetClassNameW(focus, name, len(name)):
-            return None
-        if name.value.lower() not in _EDIT_CLASSES or not _user32.IsWindowUnicode(focus):
-            return None
+    if not focus or hwnd != focus:
+        return None
+    name = ctypes.create_unicode_buffer(64)
+    if not _user32.GetClassNameW(focus, name, len(name)):
+        raise InputError("焦点窗口已失效")
+    if name.value.lower() not in _EDIT_CLASSES or not _user32.IsWindowUnicode(focus):
+        return None
+    # A cold editor can miss its first message deadline. Only repeat the
+    # read, never SendInput. The caller rechecks focus before using the result.
+    for timeout in (50, 450):
         start, end = wintypes.DWORD(0xFFFFFFFF), wintypes.DWORD(0xFFFFFFFF)
         result = ULONG_PTR()
         ok = _user32.SendMessageTimeoutW(
             focus, EM_GETSEL, ctypes.byref(start), ctypes.byref(end),
-            SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT, 50, ctypes.byref(result),
+            SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT, timeout, ctypes.byref(result),
         )
-        if ok and start.value <= end.value <= 0x7FFFFFFF:
-            return start.value, end.value
+        if ok:
+            if start.value <= end.value <= 0x7FFFFFFF:
+                return start.value, end.value
+            raise InputError("原生输入框返回无效选区")
+    raise InputError("原生输入框未响应选区查询")
+
+
+def _compare_start(left, right, endpoint: int) -> int:
+    # uiautomation 2.0.29 forwards its second argument unchanged. COM
+    # requires IUIAutomationTextRange, not the Python TextRange wrapper.
+    source = getattr(left, "textRange", left)
+    target = getattr(right, "textRange", right)
+    return source.CompareEndpoints(0, target, endpoint)
+
+
+def _character_index(caret) -> int | None:
+    """Measure a collapsed range without selecting or reading any text."""
+    # Move only the start of a private clone. A capped result might not
+    # have reached the beginning, so it cannot establish an index.
+    limit = 1_000_000
+    try:
+        probe = caret.Clone()
+        moved = probe.MoveEndpointByUnit(0, 0, -limit, waitTime=0)
+        if type(moved) is not int or not -limit < moved <= 0:
+            return None
+        if probe.MoveEndpointByUnit(0, 0, -1, waitTime=0) != 0:
+            return None
+        return -moved
     except Exception:
-        # Stale UIA elements or inaccessible windows cannot prove a caret position.
         return None
-    return None
+
+
+def _uia_selection(ctrl, auto) -> tuple[list, bool | None]:
+    # ComboBox and generic Control wrappers do not always expose GetTextPattern.
+    get_text = getattr(ctrl, "GetTextPattern", None)
+    get_pattern = getattr(ctrl, "GetPattern", None)
+    pattern = get_text() if get_text else None
+    if pattern is None and get_pattern:
+        pattern = get_pattern(auto.PatternId.TextPattern)
+    if pattern is None and get_pattern:
+        # uiautomation 2.0.29 exposes only .pattern on its TextPattern2 wrapper.
+        # Query the inherited GetSelection, not GetCaretRange (also true for selections).
+        extended = get_pattern(auto.PatternId.TextPattern2)
+        if extended is not None:
+            pattern = auto.TextPattern(extended.pattern)
+    if pattern is None:
+        return [], None
+    try:
+        ranges = list(pattern.GetSelection() or [])
+    except Exception as exc:
+        # E_NOTIMPL, E_NOINTERFACE and UIA_E_NOTSUPPORTED are absent capabilities.
+        # Do not treat access denied, stale elements or arbitrary COM errors as such.
+        result = getattr(exc, "hresult", None)
+        if not isinstance(result, int) or result & 0xFFFFFFFF not in (0x80004001, 0x80004002, 0x80040204):
+            raise
+        ranges = []
+    try:
+        # IsReadOnly is metadata; never inspect document text, even for web editors.
+        source = ranges[0] if ranges else pattern.DocumentRange
+        readonly = source.GetAttributeValue(auto.TextAttributeId.IsReadOnlyAttribute)
+    except Exception:
+        readonly = None
+    return ranges, readonly if isinstance(readonly, bool) else None
 
 
 def _event(scan: int = 0, vk: int = 0, flags: int = 0) -> _INPUT:
@@ -207,7 +266,34 @@ class WindowsInput:
             ctypes.windll.ole32.CoInitialize(None)
         except Exception:
             pass
-        self._quick_cache = None
+        self._last_range = None
+        self._position_id = 0
+        self._boundaries = []
+
+    def _position(self, token: str, caret) -> tuple[int, int]:
+        # For providers without Character movement, remember each observed
+        # insertion boundary. A backward step must land on the prior endpoint.
+        step = 0
+        previous = self._last_range
+        if previous is not None and previous[0] == token:
+            try:
+                change = _compare_start(caret, previous[1], 0)
+                if change == 0:
+                    return self._position_id, 0
+                if change > 0:
+                    self._boundaries.append(previous[1])
+                    del self._boundaries[:-80]
+                    step = 1
+                elif self._boundaries and _compare_start(caret, self._boundaries[-1], 0) == 0:
+                    self._boundaries.pop()
+                    step = -1
+            except Exception:
+                step = 0
+        if not step:
+            self._boundaries.clear()
+        self._position_id += 1
+        self._last_range = (token, caret)
+        return self._position_id, step
 
     # -- fast Win32 context ---------------------------------------------
     def _quick(self) -> tuple[int, int, int, int] | None:
@@ -262,14 +348,10 @@ class WindowsInput:
             control_label = f"{role}:{class_name}"
             if not bool(ctrl.IsEnabled):
                 return CaretInfo(False, token=prefix, control=control_label, reason="当前焦点控件已禁用")
-            try:
-                has_focus = bool(ctrl.HasKeyboardFocus)
-            except Exception:
-                has_focus = True
-            if not has_focus:
+            if not ctrl.HasKeyboardFocus:
                 return CaretInfo(False, token=prefix, control=control_label, reason="键盘焦点不在可编辑控件上")
             pid = auto.PropertyId
-            password = bool(self._prop(ctrl, pid.IsPasswordProperty, False))
+            password = bool(self._prop(ctrl, pid.IsPasswordProperty, True))
             if password:
                 return CaretInfo(False, token=prefix, control=control_label, secure=True,
                                  reason="密码或安全输入框不支持听写")
@@ -277,7 +359,7 @@ class WindowsInput:
                 return CaretInfo(False, token=prefix, control=control_label,
                                  reason=f"当前焦点是{role}，不是可编辑输入框")
             read_only = self._prop(ctrl, pid.ValueIsReadOnlyProperty, None)
-            if read_only is True:
+            if read_only:
                 return CaretInfo(False, token=prefix, control=control_label, reason="当前输入框为只读")
             runtime = ""
             try:
@@ -286,29 +368,57 @@ class WindowsInput:
                     runtime = ",".join(str(x) for x in (get_rid() or []))
             except Exception:
                 runtime = ""
-            if not runtime:
-                runtime = f"{int(getattr(ctrl, 'NativeWindowHandle', 0) or 0)}"
-            token = prefix + ":" + runtime
+            hwnd = int(getattr(ctrl, "NativeWindowHandle", 0) or 0)
+            token = prefix + ":" + ("uia:" + runtime if runtime else f"hwnd:{hwnd}")
+            selection = None
+            blocked = False
             try:
-                selections = ctrl.GetTextPattern().GetSelection() or []
+                selection = _native_selection(hwnd, quick[2])
             except Exception:
-                selections = []
-            x, y, height = self._caret_point(ctrl, selections)
-            selection = _native_selection(ctrl, quick[2])
-            collapsed = False
-            if selection is None and len(selections) == 1:
-                # A single degenerate UIA range proves insertion is non-destructive,
-                # but cannot authorize later backspaces without a UTF-16 offset.
-                try:
+                blocked = True
+            selections = []
+            text_readonly = None
+            try:
+                selections, text_readonly = _uia_selection(ctrl, auto)
+                if text_readonly:
+                    return CaretInfo(False, token=token, control=control_label, reason="当前文字为只读")
+                if len(selections) > 1:
+                    blocked = True
+                elif selections:
                     only = selections[0]
                     endpoint = auto.TextPatternRangeEndpoint
-                    collapsed = only.CompareEndpoints(endpoint.Start, only, endpoint.End) == 0
-                except Exception:
-                    pass
+                    blocked |= _compare_start(only, only, endpoint.End) != 0
+            except Exception:
+                blocked |= selection is None or bool(selections)
+            x, y, height = self._caret_point(ctrl, selections)
+            if selection is not None and selection[0] != selection[1]:
+                blocked = True
+            collapsed = not blocked and selection is None and len(selections) == 1
+            index = _character_index(selections[0]) if collapsed else None
+            position, step = (None, 0)
+            if collapsed and index is None:
+                position, step = self._position(token, selections[0])
+            else:
+                self._last_range = None
+                self._boundaries.clear()
+            # No selection provider is different from a provider reporting a
+            # selection or failing. Only allow the controller a one-shot commit
+            # on a focused writable editor with a recheckable identity.
+            identity = bool(runtime or (hwnd and hwnd == quick[2]))
+            append_only = False
+            if not blocked and selection is None and not selections and identity and quick[2]:
+                # A generic Document may also be an ordinary read-only web page.
+                writable = text_readonly is False or quick[3] == quick[2]
+                if read_only is False and not writable:
+                    writable = role == "EditControl" or bool(self._prop(
+                        ctrl, pid.IsValuePatternAvailableProperty, False))
+                append_only = writable
             if self._quick_prefix() != prefix:
                 return CaretInfo(False, token=prefix, reason="读取光标时输入焦点已改变")
             return CaretInfo(True, x=x, y=y, height=height, token=token,
-                             control=control_label, selection=selection, collapsed=collapsed)
+                             control=control_label, selection=selection, collapsed=collapsed,
+                             selection_blocked=blocked, append_only=append_only,
+                             position_id=position, position_step=step, character_index=index)
         except Exception as exc:
             return CaretInfo(False, token=prefix, reason=f"读取输入框状态失败（{type(exc).__name__}）")
 

@@ -40,6 +40,17 @@ SYSTEM_PROMPT_PARTIAL = (
 SYSTEM_PROMPT = SYSTEM_PROMPT_FINAL
 
 
+_WHOLE_HOUR = re.compile(
+    r"(?<![0-9０-９零〇一二三四五六七八九十+:：./−-])([01]?[0-9]|2[0-3])点"
+    r"(?=$|[。！？!?；;，,]|开会|见面|出发|开始|结束|到达|集合|下班|上班|准时|之前|之后|左右)"
+)
+
+
+_SPOKEN_HOUR = re.compile(r"(上午|下午|晚上|早上|凌晨|中午)(十一|十二|[一二两三四五六七八九十])点(?=$|在|开会|见面|出发|[，。！？])")
+_HOURS = {word: str(n) for n, word in enumerate("一 二 三 四 五 六 七 八 九 十 十一 十二".split(), 1)}
+_HOURS["两"] = "2"
+
+
 def _translation_allowed(raw: str, text: str) -> tuple[bool, str]:
     # Translation changes script and length. Keep the data checks, not edit distance.
     if not text or not any(ch.isalnum() for ch in text):
@@ -50,7 +61,12 @@ def _translation_allowed(raw: str, text: str) -> tuple[bool, str]:
         return False, "control_character"
     numbers = r"[+−-]?[0-9]+(?:[.,:/-][0-9]+)*%?"
     if re.findall(numbers, raw) != re.findall(numbers, text):
-        return False, "changed_numbers"
+        # 3点开会 → 3:00 is an equivalent whole hour, not a changed number.
+        spoken = _SPOKEN_HOUR.sub(lambda m: m[1] + _HOURS[m[2]] + "点", raw)
+        formatted = _WHOLE_HOUR.sub(lambda m: m[1] + ":00", spoken)
+        hours = _SPOKEN_HOUR.sub(lambda m: m[1] + _HOURS[m[2]] + ":00", raw)
+        if not any(re.findall(numbers, s) == re.findall(numbers, text) for s in (formatted, spoken, hours)):
+            return False, "changed_numbers"
     if text.lower().startswith(("以下是翻译", "译文：", "翻译结果：", "translation:", "as an ai", "作为ai")):
         return False, "assistant_text"
     return True, "unchanged" if text == raw else "ok"
@@ -167,7 +183,7 @@ class LocalChatCorrector:
     last_error: str = ""
 
     def _messages(self, request: CorrectionRequest) -> list[dict[str, str]]:
-        if request.final and request.translation_target:
+        if request.translation_target:
             target = request.translation_target
             if not valid_translation_target(target):
                 raise ValueError("invalid translation language")
@@ -180,7 +196,7 @@ class LocalChatCorrector:
                 )},
                 {"role": "user", "content": request.fragment},
             ]
-        if request.final and request.cleanup_prompt:
+        if request.cleanup_prompt:
             guide = _CLEANUP_SYSTEM
             if request.cleanup_prompt == DEFAULT_CLEANUP_PROMPT:
                 guide += _CLEANUP_EXAMPLES
@@ -288,10 +304,10 @@ class LocalChatCorrector:
                 latency_ms=latency_ms,
                 model_used=True,
             )
-        if request.final and request.translation_target:
+        if request.translation_target:
             cleaned = output.strip().rsplit("</think>", 1)[-1].strip()
             accepted, reason = _translation_allowed(request.fragment, cleaned)
-        elif request.final and request.cleanup_prompt:
+        elif request.cleanup_prompt:
             cleaned = clean_model_output(output)
             if cleaned == request.fragment and request.cleanup_prompt == DEFAULT_CLEANUP_PROMPT:
                 cleaned = _trim_preset_filler(cleaned)
@@ -299,6 +315,10 @@ class LocalChatCorrector:
         else:
             cleaned = _preserve_boundaries(request.fragment, clean_model_output(output))
             accepted, reason = correction_allowed(request.fragment, cleaned)
+            if not request.final and cleaned.startswith(request.fragment):
+                # The next ASR snapshot may supply the word the model guessed.
+                if cleaned[len(request.fragment):].strip(_BOUNDARY + " "):
+                    accepted, reason = False, "predicted_suffix"
         self.last_error = ""
         return CorrectionOutcome(
             request_id=request.id,

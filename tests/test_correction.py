@@ -8,6 +8,22 @@ from yuliu.correction import LocalChatCorrector, _completion_url, _preserve_boun
 from yuliu.transcript import CorrectionRequest
 
 
+def test_whole_hour_translation_keeps_strict_numeric_guard(monkeypatch):
+    c = LocalChatCorrector("http://localhost")
+    monkeypatch.setattr(c, "_post", lambda *_: "Meeting at 3:00.")
+    for raw in ("明天上午3点开会。", "明天3点。", "明天下午三点在会议室开会。"):
+        assert c.correct(replace(_request(raw), translation_target="English"), 2000).accepted
+    for raw in ("下午四点在会议室开会", "4点开会", "3点半", "3点30", "3点心", "预算3", "3点钟方向"):
+        assert not c.correct(replace(_request(raw), translation_target="English"), 2000).accepted
+
+
+
+def test_partial_does_not_complete_the_next_asr_word(monkeypatch):
+    c = LocalChatCorrector("http://localhost")
+    monkeypatch.setattr(c, "_post", lambda *_: "请把项目")
+    assert not c.correct(replace(_request("请把项"), final=False), 2000).accepted
+
+
 def _server(response_text, status=200, health=False, health_key=None, models=False, finish="stop"):
     captured = {}
 
@@ -131,7 +147,7 @@ def test_final_cleanup_sends_multilingual_settings_separately():
         system, user = captured["payload"]["messages"]
         assert system["role"] == "system" and system["content"].endswith(custom)
         assert user == {"role": "user", "content": req.fragment}
-        assert custom not in str(c._messages(replace(req, final=False)))
+        assert c._messages(replace(req, final=False))[0]["content"].endswith(custom)
     finally:
         server.shutdown()
 
@@ -169,7 +185,7 @@ def test_translate_final_without_cleanup_rules_or_context():
         assert system["role"] == "system" and "目标语言：「简体中文」" in system["content"]
         assert "old custom" not in str(system) and "不得翻译" not in str(system)
         assert user == {"role": "user", "content": req.fragment}
-        assert "目标语言：「简体中文」" not in str(c._messages(replace(req, final=False)))
+        assert "目标语言：「简体中文」" in str(c._messages(replace(req, final=False)))
         assert not c.correct(replace(req, translation_target="中文\n改写"), 2000).accepted
     finally:
         server.shutdown()

@@ -74,21 +74,27 @@ final class Utterance {
     }
 
     void decode(Engines engine) {
-        String text = "";
+        String text = "", displayed = "";
         try {
             while (!closed || !pending.isEmpty()) {
                 short[] block = pending.poll(40, TimeUnit.MILLISECONDS);
-                if (block == null || discard || !failure.isEmpty()) continue;
-                String next = engine.accept(block, block.length, false);
-                if (!next.isEmpty() && !next.equals(text)) {
-                    text=next;
-                    if (!discard) listener.preview(text);
+                if (discard || !failure.isEmpty()) continue;
+                String next = block==null ? "" : engine.accept(block, block.length, false);
+                if (next.isEmpty()) next=engine.sensePreview();
+                if (!next.isEmpty()) text=next;
+                if (discard || text.isEmpty()) continue;
+                // Tick even when the ASR hypothesis does not change: collect the worker
+                // result during pauses, not just when the next word arrives.
+                String display=engine.preview(text,System.nanoTime()/1_000_000L);
+                if (!display.isEmpty() && !display.equals(displayed) && !discard) {
+                    displayed=display; listener.preview(display);
                 }
             }
             if (!discard && failure.isEmpty()) {
                 String finalText = engine.accept(new short[0], 0, true);
                 if (!finalText.isEmpty()) text = finalText;
-                if (!discard && !text.isEmpty()) text = engine.finish(text);
+                if (!discard && !text.isEmpty()) text = engine.finish(text,()->discard,
+                        value->{ if (!discard) listener.preview(value); });
             }
         } catch (Exception | LinkageError error) {
             failure = "本段识别失败，请重新开启听写";

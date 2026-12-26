@@ -676,7 +676,7 @@ class YuliuApp(QObject):
                 self._corrector = LocalChatCorrector(str(base_url), "yuliu-local", str(api_key))
                 self.controller.set_corrector(self._corrector, ready=True)
                 self.window.set_llm_status(
-                    "ready", "本地修正模型已启动。双开或五语模式在听写结束后修正，超时保留原文。"
+                    "ready", "本地修正模型已启动。按稳定片段修正，停止后处理剩余文字，超时保留原文。"
                 )
                 self.window.show_notice("本地 AI 修正已就绪。", "success")
             else:

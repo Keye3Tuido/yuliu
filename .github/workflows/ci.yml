@@ -34,7 +34,7 @@ jobs:
           python -c "import yuliu.updates as api; assert api.platform_asset() == api.WINDOWS"
           python -m pytest -o addopts='' tests/test_update_roundtrip.py -v -s
       - name: Run remaining tests
-        run: python -m pytest -o addopts='' tests -q --ignore=tests/test_update_roundtrip.py
+        run: python -m pytest -o addopts='' tests -v -rs --ignore=tests/test_update_roundtrip.py
       - name: CLI smoke
         run: |
           python -m yuliu --version

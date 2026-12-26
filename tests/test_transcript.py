@@ -133,3 +133,185 @@ def test_long_unpunctuated_fragment_falls_back_to_length_threshold():
     st.tick(1.5)
     req = st.next_request(1, 1.5, final=False)
     assert req is not None and req.fragment == "这一句很长完全没有标点符号而且还在继续"
+
+
+def test_continuous_appends_age_only_unchanged_prefix():
+    st = TranscriptState(stable_hold_ms=180, min_correction_chars=4)
+    st.update_raw("第一段话尚未", 0)
+    st.update_raw("第一段话新", 0.08)
+    st.update_raw("第一段话新内容", 0.16)
+    assert st.tick(0.19)
+    req = st.next_request(1, 0.19)
+    assert req.fragment == "第一段话"
+    assert st.next_request(1, 0.20) is None
+    st.update_raw("第一段话新内容继续", 0.21)
+    assert st.accept_correction(req.id, 1, "开头。", accepted=True)
+    assert st.display == "开头。新内容继续"
+
+
+def test_pause_allows_short_stable_segment_but_not_immediate_submission():
+    st = TranscriptState(stable_hold_ms=180, min_correction_chars=24)
+    st.update_raw("下午开会", 0)
+    assert st.tick(0.2)
+    assert st.next_request(1, 0.349) is None
+    assert st.next_request(1, 0.35).fragment == "下午开会"
+
+
+def test_cleanup_and_translation_stream_in_order_then_only_send_final_tail():
+    for settings in ({"cleanup_prompt": "精简"}, {"cleanup_prompt": "自定义"}, {"translation_target": "English"}):
+        st = TranscriptState(**settings)
+        st.update_raw("第一句。第二句", 0)
+        st.tick(0.2)
+        first = st.next_request(3, 0.2)
+        assert first.fragment == "第一句。" and not first.final
+        assert first.cleanup_prompt == settings.get("cleanup_prompt", "")
+        assert first.translation_target == settings.get("translation_target", "")
+        st.mark_final()
+        assert st.next_request(3, 0.25, final=True) is None
+        assert st.accept_correction(first.id, 3, "First.", accepted=True)
+        last = st.next_request(3, 0.3, final=True)
+        assert last.final and last.fragment == "第二句"
+        assert st.accept_correction(last.id, 3, "Second.", accepted=True)
+        assert st.display == "First. Second." and st.final_complete
+
+
+def test_asr_revises_only_touched_segment_after_length_changing_rewrite():
+    st = TranscriptState(cleanup_prompt="精简")
+    prefix = "明天下午开项目会议。"
+    for index, (text, candidate) in enumerate([(prefix, "明天开会。"), (prefix + "我来主持。", "由我主持。")]):
+        st.update_raw(text, index)
+        st.tick(index + 0.2)
+        req = st.next_request(1, index + 0.2)
+        assert st.accept_correction(req.id, 1, candidate, accepted=True)
+    st.update_raw(prefix + "小李主持。", 2)
+    assert st.display == "明天开会。小李主持。"
+    last = st.next_request(1, 2, final=True)
+    assert last.raw_start == len(prefix) and last.fragment == "小李主持。"
+    assert st.abandon_in_flight() == last
+    assert not st.accept_correction(last.id, 1, "迟到", accepted=True)
+    assert st.final_complete and st.display == "明天开会。小李主持。"
+
+
+def test_unpunctuated_live_and_final_requests_are_bounded_without_loss():
+    text = "甲乙丙丁" * 55
+    st = TranscriptState(translation_target="英文")
+    st.update_raw(text, 0)
+    st.tick(0.2)
+    requests = []
+    while not st.final_complete:
+        req = st.next_request(1, 0.2, final=bool(requests))
+        assert req and 0 < len(req.fragment) <= 64
+        requests.append(req.fragment)
+        assert st.abandon_in_flight() == req
+        assert st.display == text
+    assert "".join(requests) == text
+
+
+def test_no_duplicate_when_asr_punctuation_arrives_after_correction():
+    st = TranscriptState(min_correction_chars=4)
+    st.update_raw("需要复核", 0)
+    st.tick(0.2)
+    req = st.next_request(1, 0.2)
+    assert st.accept_correction(req.id, 1, "需要复核。", accepted=True)
+    st.update_raw("需要复核。", 0.3)
+    assert st.display == "需要复核。"
+    assert st.next_request(1, 0.3, final=True) is None
+    assert st.display == "需要复核。" and st.final_complete
+
+
+def test_long_identifiers_stay_intact_and_do_not_block_following_sentence():
+    token = "A" * 100
+    st = TranscriptState()
+    st.update_raw(token + " Next sentence.", 0)
+    req = st.next_request(1, 0.1, final=True)
+    assert req.fragment == "Next sentence."
+    st.abandon_in_flight()
+    assert st.final_complete and st.display == st.raw
+
+
+def test_truncation_inside_old_correction_restarts_stability_window():
+    st = TranscriptState(min_correction_chars=4)
+    st.update_raw("下午三点开会", 0)
+    st.tick(0.2)
+    req = st.next_request(3, 0.2)
+    st.accept_correction(req.id, 3, "下午三点开会。", accepted=True)
+    st.update_raw("下午三点", 0.3)
+    assert st.tick(0.5)
+    assert st.next_request(3, 0.5).fragment == "下午三点"
+
+
+def test_partial_latin_revision_and_decimal_are_not_phrase_boundaries():
+    st = TranscriptState(min_correction_chars=2)
+    st.update_raw("hello there", 0)
+    st.tick(0.2)
+    req = st.next_request(1, 0.2)
+    assert req.fragment == "hello"
+    st.update_raw("help me", 0.25)
+    assert not st.accept_correction(req.id, 1, "bad", accepted=True)
+    assert st.next_request(1, 0.26) is None
+    st.update_raw("明天12:30讨论3.14版本", 0.3)
+    st.tick(0.5)
+    assert st.next_request(1, 0.5).fragment == st.raw
+
+
+def test_revised_word_boundary_invalidates_earlier_correction():
+    st = TranscriptState(min_correction_chars=2, cleanup_prompt="自定义")
+    st.update_raw("book now", 0)
+    st.tick(0.2)
+    req = st.next_request(1, 0.2)
+    assert st.accept_correction(req.id, 1, "预订", accepted=True)
+    st.update_raw("bookstore", 0.3)
+    assert st.display == "bookstore"
+    assert st.next_request(1, 0.3, final=True).fragment == "bookstore"
+
+
+def test_translation_waits_for_time_and_place_before_commit():
+    st = TranscriptState(translation_target="English")
+    for i, prefix in enumerate(("我们明天下午", "我们明天下午三点", "我们明天下午三点在会议室")):
+        st.update_raw(prefix, i)
+        st.tick(i + 0.4)
+        assert st.next_request(1, i + 0.4) is None
+    text = "我们明天下午三点在会议室开会"
+    st.update_raw(text, 3)
+    st.tick(3.2)
+    req = st.next_request(1, 3.9)
+    assert req.fragment == text
+    st.update_raw(text + "。", 4)
+    assert st.accept_correction(req.id, 1, "Meeting at three.", accepted=True)
+    assert st.display == "Meeting at three."
+    assert st.next_request(1, 4.1, final=True) is None
+    assert st.final_complete and st.display == "Meeting at three."
+
+
+def test_translation_defers_unfinished_time_and_joins_tiny_clause():
+    st = TranscriptState(translation_target="English")
+    st.update_raw("你好，我们明天下午3:30", 0)
+    st.tick(0.5)
+    assert st.next_request(1, 1) is None
+    st.update_raw("你好，我们明天下午3:30再打电话。下一段", 1.1)
+    st.tick(1.4)
+    assert st.next_request(1, 1.4).fragment == "你好，我们明天下午3:30再打电话。"
+
+
+def test_translation_retains_context_and_does_not_split_a_time():
+    st = TranscriptState(translation_target="English")
+    text = "甲" * 21 + "下午三点在会议室开会以后再给我打电话"
+    st.update_raw(text, 0)
+    st.tick(0.2)
+    req = st.next_request(1, 0.2)
+    assert req and len(text) - req.raw_end >= 8
+    assert "下午" in text[req.raw_end:] or "下午三点" in req.fragment
+    st.abandon_in_flight()
+    tail = st.next_request(1, 0.3, final=True)
+    assert req.fragment + tail.fragment == text
+
+
+def test_translation_hard_limit_does_not_orphan_final_character():
+    st = TranscriptState(translation_target="English")
+    text = "甲" * 62 + "打电话"
+    st.update_raw(text, 0)
+    req = st.next_request(1, 0, final=True)
+    st.abandon_in_flight()
+    tail = st.next_request(1, 0, final=True)
+    assert req.fragment + tail.fragment == text
+    assert len(req.fragment) <= 64 and len(tail.fragment) >= 8

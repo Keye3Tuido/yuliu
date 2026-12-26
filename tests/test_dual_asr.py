@@ -94,7 +94,7 @@ def start(engine):
     return worker, events
 
 
-def test_background_segment_before_stop_and_no_partial_in_sense_only(tmp_path, monkeypatch):
+def test_background_segment_emits_before_stop_in_sense_only(tmp_path, monkeypatch):
     started = threading.Event()
     sizes = []
 
@@ -108,13 +108,13 @@ def test_background_segment_before_stop_and_no_partial_in_sense_only(tmp_path, m
     worker, events = start(MultiAsr(tmp_path, mode="sensevoice"))
     worker.audio_queue.put(np.ones(SAMPLE_RATE * 8))
     worker.audio_queue.put(np.zeros(SAMPLE_RATE // 4))
-    assert started.wait(2) and not events
+    assert started.wait(2)
     worker.audio_queue.put(np.ones(1600))
     worker.audio_queue.put(worker.sentinel)
     worker.join(2)
     assert not worker.is_alive()
     assert sizes == [132000, 1600]
-    assert events == [AsrEvent(17, "hello hello", True)]
+    assert events == [AsrEvent(17, "hello", False), AsrEvent(17, "hello hello", True)]
 
 
 def test_short_secondary_runs_during_drain(tmp_path, monkeypatch, live):

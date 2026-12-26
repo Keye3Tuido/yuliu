@@ -306,6 +306,11 @@ def _recognize(chunks, rec, cancel, on_partial, multi: MultiAsr | None) -> str |
                         sense.flush()
                     else:
                         sense.append(samples)
+                        if rec is None and on_partial is not None:
+                            completed = sense.preview()
+                            if completed and completed != live:
+                                live = completed
+                                on_partial(completed)
                 except Exception:
                     if rec is None:
                         raise
@@ -328,7 +333,7 @@ def _recognize(chunks, rec, cancel, on_partial, multi: MultiAsr | None) -> str |
         if sense is None or live is None or cancel.is_set():
             return live
         try:
-            final = sense.finish(live, multi.judge)
+            final = sense.finish(live if rec is not None else "", multi.judge)
         except Exception:
             if cancel.is_set():
                 return None

@@ -17,6 +17,7 @@ final class EditorSession {
     private final Runnable interrupted;
     private final boolean ime;
     private int start, end, compStart = -1, compEnd = -1, anchor;
+    private int requestedStart;
     private boolean armed, ending, live, awaitingInitial;
     private Runnable finalFailure;
     private String shown = "", queued;
@@ -91,6 +92,11 @@ final class EditorSession {
     }
 
     boolean preview(String text) {
+        if (armed && !ending && awaitingInitial && focused == this) {
+            // Keep only the latest hypothesis until the first caret arrives.
+            queued = text;
+            return false;
+        }
         return live && request(text, false);
     }
 
@@ -125,7 +131,7 @@ final class EditorSession {
             return commit(text);
         }
         if (text.length() > Integer.MAX_VALUE - anchor) return fail();
-        if (shown.equals(text) && (!ime || !ending || shown.isEmpty())) {
+        if (start == end && shown.equals(text) && (!ime || !ending || shown.isEmpty())) {
             return !ending || done();
         }
         if (ime) {
@@ -145,15 +151,24 @@ final class EditorSession {
                 return false;
             } catch (RuntimeException unavailable) { return fail(); }
         }
-        if (!text.startsWith(shown)) {
-            // Do not commit until the editor acknowledges exactly the range we own.
+        // A prior range acknowledgement may have arrived after the snapshot changed.
+        // Reuse only the verified selection; if a revision reaches further back, reselect.
+        int keep = start - anchor;
+        if (!text.regionMatches(0, shown, 0, keep)) {
+            int prefix = 0;
+            while (prefix < keep && prefix < text.length()) {
+                int cp = shown.codePointAt(prefix);
+                if (cp != text.codePointAt(prefix)) break;
+                prefix += Character.charCount(cp);
+            }
+            requestedStart = anchor + prefix;
             queued = text;
             expect(Wait.RANGE);
             try {
-                return writer.select(anchor, anchor + shown.length()) || fail();
+                return writer.select(requestedStart, anchor + shown.length()) || fail();
             } catch (RuntimeException unavailable) { return fail(); }
         }
-        return direct(text, text.substring(shown.length()));
+        return direct(text, text.substring(keep));
     }
 
     private boolean direct(String snapshot, String insertion) {
@@ -211,6 +226,9 @@ final class EditorSession {
             awaitingInitial = false;
             start = end = anchor = nextStart;
             live = true;
+            String latest = queued;
+            queued = null;
+            if (latest != null) apply(latest);
             return;
         }
         if (armed) {
@@ -220,7 +238,7 @@ final class EditorSession {
             int limit = anchor + shown.length();
             boolean composing = ime && !shown.isEmpty();
             if (waiting == Wait.NONE || !previous || nextEnd != limit
-                    || nextStart != (waiting == Wait.RANGE ? anchor : limit)
+                    || nextStart != (waiting == Wait.RANGE ? requestedStart : limit)
                     || composingStart != (composing ? anchor : -1) || composingEnd != (composing ? limit : -1)) {
                 fail(); // Includes manual motion, foreign composition, filters and reordered callbacks.
                 return;
@@ -229,11 +247,9 @@ final class EditorSession {
         awaitingInitial = false;
         start = nextStart; end = nextEnd;
         compStart = composingStart; compEnd = composingEnd;
-        Wait ack = waiting;
         waiting = Wait.NONE;
         String latest = queued;
         queued = null;
-        if (ack == Wait.RANGE) direct(latest, latest);
-        else if (latest != null) apply(latest);
+        if (latest != null) apply(latest);
     }
 }

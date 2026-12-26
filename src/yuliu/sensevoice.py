@@ -100,6 +100,12 @@ class SenseSegments:
             if len(self._text) > 8192:
                 raise ValueError("五语识别结果过长")
 
+    def preview(self) -> str:
+        """Return only completed segments, without waiting for the decoder."""
+        while self._jobs and self._jobs[0][0].done():
+            self._collect()
+        return self._text
+
     def append(self, samples: np.ndarray) -> None:
         # Detect 250 ms of quiet after 8 s; never feed more than 20 s.
         while len(samples) and not self._cancel.is_set():

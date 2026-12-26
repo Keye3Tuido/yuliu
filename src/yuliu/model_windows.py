@@ -151,8 +151,8 @@ class CardEditorDialog(QDialog):
         self.mode_hint.setText({
             "raw": "仅基础纠错，不额外整理。如只需识别原文，请在设置中关闭本地 AI 修正。",
             "concise": DEFAULT_CLEANUP_PROMPT,
-            "translate": "听写结束后翻译。选择目标语言，或直接输入其他语言，如 zh-CN。",
-            "custom": f"听写结束后按提示词整理。支持多语言、多行，最多 {MAX_CLEANUP_PROMPT_CHARS} 字符。",
+            "translate": "按稳定短句分段翻译。选择目标语言，或直接输入其他语言，如 zh-CN。",
+            "custom": f"按稳定短句分段按提示词整理。支持多语言、多行，最多 {MAX_CLEANUP_PROMPT_CHARS} 字符。",
         }[mode])
         self.target_label.setVisible(mode == "translate")
         self.target_combo.setVisible(mode == "translate")

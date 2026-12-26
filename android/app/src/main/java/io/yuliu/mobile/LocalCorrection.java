@@ -3,7 +3,7 @@ package io.yuliu.mobile;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 
-/** Persistent CPU worker, confined to the same executor as the speech engine. */
+/** Persistent CPU worker. Each handle has one serial inference and release queue. */
 final class LocalCorrection implements AutoCloseable {
     static { System.loadLibrary("corrector"); }
     private static native long load(String file, boolean organizing);

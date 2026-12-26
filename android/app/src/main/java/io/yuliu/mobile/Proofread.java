@@ -88,6 +88,16 @@ final class Proofread {
         return Math.min(240, translating ? Math.max(64, 3 * length + 48) : Math.max(40, 2 * length + 24));
     }
 
+    // Normalize only unambiguous whole hours before requesting translation. The
+    // exact number guard still rejects changed minutes, dates and other digits.
+    private static final Pattern WHOLE_HOUR = Pattern.compile(
+            "(?<![0-9０-９零〇一二三四五六七八九十+:：./−-])([01]?[0-9]|2[0-3])点"
+            + "(?=$|[。！？!?；;，,]|开会|见面|出发|开始|结束|到达|集合|下班|上班|准时|之前|之后|左右)");
+
+    static String translationSource(String raw) {
+        return WHOLE_HOUR.matcher(raw).replaceAll("$1:00");
+    }
+
     static String chooseTranslation(String raw, String candidate) {
         if (candidate == null || raw.isEmpty() || candidate.length() > 1200) return raw;
         String value = candidate.trim();

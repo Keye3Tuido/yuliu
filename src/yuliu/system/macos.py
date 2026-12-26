@@ -207,6 +207,11 @@ class MacInput:
                 self._focus_serial += 1
             token = f"{self._focus_serial}:{role}:{subrole}"
             selected = self._attr(as_mod, element, "AXSelectedTextRange")
+            if selected is None:
+                # Some editors expose only the plural AX range attribute.
+                ranges = self._attr(as_mod, element, "AXSelectedTextRanges")
+                if ranges is not None and len(ranges) == 1:
+                    selected = ranges[0]
             selection = self._selection(as_mod, element, selected)
             box = self._caret_box(as_mod, element, selected)
             if box is None:

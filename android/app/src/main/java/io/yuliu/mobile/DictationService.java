@@ -292,7 +292,7 @@ public final class DictationService extends Service {
                 render();
             })) status = "未确认最终写入，输入框可能保留预览";
             else if (model.secondaryFailed) status = "五语复核不可用 · 使用 X-ASR";
-            else status = model.fallback ? "修正未通过 · 使用识别原文" : "待命";
+            else status = model.fallback ? "部分片段修正未通过，已保留原文" : "待命";
         } catch (RuntimeException unavailable) {
             status = "未确认最终写入，输入框可能保留预览";
         } finally {

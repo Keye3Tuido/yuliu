@@ -44,6 +44,8 @@ class FakeInput:
 
     def _move(self):
         offset = len(self.text.encode("utf-16-le")) // 2
+        if self.info.selection is None:
+            return
         self.info = replace(self.info, selection=(offset, offset))
 
     def delete_backward(self, count):
@@ -109,7 +111,9 @@ class BlockingCorrector(FakeCorrector):
 @pytest.fixture
 def env(monkeypatch):
     clock = Clock()
-    monkeypatch.setattr("yuliu.controller.time.monotonic", clock)
+    fake_time = SimpleNamespace(monotonic=clock, time=time.time)
+    monkeypatch.setattr("yuliu.controller.time", fake_time)
+    monkeypatch.setattr("yuliu.hotkeys.time", fake_time)
     inp = FakeInput()
     capture = FakeCapture(None)
 
@@ -130,8 +134,8 @@ def env(monkeypatch):
 
 
 def wait_until(predicate, timeout=2.0):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
+    deadline = time.perf_counter() + timeout
+    while time.perf_counter() < deadline:
         if predicate(): return True
         time.sleep(0.01)
     return False
@@ -453,7 +457,250 @@ def test_final_asr_grace_covers_the_post_stop_drain(env):
     assert controller.state == IDLE
 
 
-def test_dual_waits_for_review_and_corrects_only_the_winner(env):
+def _exercise_editor(env, backend, check):
+    c, _, _, _, clock, *_ = env
+    c.input = backend
+    c.set_corrector(FakeCorrector())
+    info = backend.get_caret()
+    assert info.editable and not info.selection_blocked, info
+    start(c)
+    c._on_asr_update(c._generation, "我们在座位", False)
+    check("原文我们在座位")
+    c._on_asr_update(c._generation, "我们在座。", False)
+    check("原文我们在座。")
+    clock.advance(0.4)
+    c._on_tick()
+    assert wait_until(lambda: c._pending_future is not None and c._pending_future.done())
+    c._on_tick()
+    check("原文我们在做。")
+    assert c.state == LISTENING
+    c.request_toggle()
+    c._on_asr_update(c._generation, "我们在座。", True)
+    check("原文我们在做。")
+    assert c.state == IDLE
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="requires Windows desktop")
+def test_windows_wpf_uia_rewrites_own_textbox(env):
+    hosted = os.getenv("GITHUB_ACTIONS") == "true" and os.getenv("RUNNER_ENVIRONMENT") == "github-hosted"
+    if not hosted and os.getenv("YULIU_TEST_ISOLATED_DESKTOP") != "1":
+        pytest.skip("requires isolated foreground desktop")
+    import subprocess
+    import uiautomation as auto
+    from yuliu.system import windows
+
+    # WPF exposes TextPattern rather than Win32 Edit offsets. Run a separate
+    # process to exercise the system provider and its real message loop.
+    script = """
+Add-Type -AssemblyName PresentationFramework
+$w = New-Object System.Windows.Window
+$w.Title = "Yuliu isolated UIA test"
+$w.Width = 480; $w.Height = 120
+$box = New-Object System.Windows.Controls.TextBox
+$box.Text = "ABC"; $box.CaretIndex = 3
+$w.Content = $box
+$w.Add_ContentRendered({ [void]$w.Activate(); [void]$box.Focus(); $box.CaretIndex = 3 })
+[void]$w.ShowDialog()
+"""
+    proc = subprocess.Popen(["powershell.exe", "-NoProfile", "-STA", "-Command", script])
+    try:
+        backend = windows.WindowsInput()
+        def focused():
+            quick = backend._quick()
+            return (quick and quick[1] == proc.pid and backend.get_caret().editable)
+        assert wait_until(focused, timeout=15), proc.poll()
+        info = backend.get_caret()
+        assert info.selection is None and info.collapsed and not info.selection_blocked, info
+        def check(expected):
+            assert backend._quick()[1] == proc.pid
+            ctrl = auto.GetFocusedControl()
+            assert ctrl.ProcessId == proc.pid
+            assert ctrl.GetValuePattern().Value == "ABC" + expected[2:]
+        check("原文")
+        _exercise_editor(env, backend, check)
+    finally:
+        proc.terminate()
+        proc.wait(timeout=5)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="requires Windows desktop")
+def test_real_windows_controller_rewrites_in_focused_edit(env, capsys):
+    """Use the product focus probe and SendInput, not a hand-coded key sequence."""
+    hosted = os.getenv("GITHUB_ACTIONS") == "true" and os.getenv("RUNNER_ENVIRONMENT") == "github-hosted"
+    if not hosted and os.getenv("YULIU_TEST_ISOLATED_DESKTOP") != "1":
+        pytest.skip("requires isolated foreground desktop")
+    import ctypes
+    import subprocess
+    from yuliu.system import windows
+
+    # Keep the message pump independent of pytest and its COM apartment.
+    script = """
+import ctypes
+from ctypes import wintypes
+api = ctypes.WinDLL("user32", use_last_error=True)
+api.CreateWindowExW.restype = ctypes.c_void_p
+hwnd = ctypes.c_void_p(api.CreateWindowExW(0, "Edit", "", 0x80000080, 10, 10, 480, 60,
+                                         None, None, None, None))
+assert hwnd.value
+api.ShowWindow(hwnd, 5)
+api.SetForegroundWindow(hwnd)
+api.SetFocus(hwnd)
+msg = wintypes.MSG()
+while api.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+    api.TranslateMessage(ctypes.byref(msg))
+    api.DispatchMessageW(ctypes.byref(msg))
+"""
+    proc = subprocess.Popen([sys.executable, "-c", script])
+    try:
+        backend = windows.WindowsInput()
+        def focused():
+            quick = backend._quick()
+            return quick and quick[1] == proc.pid and quick[0] == quick[2]
+        assert wait_until(focused, timeout=10), proc.poll()
+        hwnd = backend._quick()[2]
+        api = ctypes.WinDLL("user32", use_last_error=True)
+        def check(text):
+            assert focused() and backend._quick()[2] == hwnd
+            buf = ctypes.create_unicode_buffer(64)
+            result = ctypes.c_size_t()
+            assert api.SendMessageTimeoutW(ctypes.c_void_p(hwnd), 0x000D, len(buf), buf,
+                                           2, 1000, ctypes.byref(result))  # WM_GETTEXT
+            assert buf.value == text
+
+        assert backend.get_caret().selection == (0, 0)
+        assert focused()
+        started = time.perf_counter()
+        backend.type_text("原文")
+        def prefix_ready():
+            assert focused() and backend._quick()[2] == hwnd
+            try:
+                return windows._native_selection(hwnd, hwnd) == (2, 2)
+            except windows.InputError as exc:
+                # Only the test fixture waits for a cold prefix. The controller
+                # still has to pass every check using its normal time budget.
+                if time.perf_counter() - started > 2:
+                    raise AssertionError((proc.poll(), backend._quick(), str(exc))) from exc
+                return False
+        assert wait_until(prefix_ready, timeout=3)
+        elapsed = time.perf_counter() - started
+        with capsys.disabled():
+            print(f"cold Edit prefix: {elapsed * 1000:.1f} ms", flush=True)
+        check("原文")
+        _exercise_editor(env, backend, check)
+    finally:
+        proc.terminate()
+        proc.wait(timeout=5)
+
+
+@pytest.mark.parametrize("backend", ["mac", "windows-uia", "windows-edit"])
+def test_live_hypothesis_and_ai_rewrite_own_suffix(env, backend, request, monkeypatch):
+    c, inp, _, _, clock, *_ = env
+    inp.text = "原文😀"
+    if backend == "windows-uia":
+        inp.info = replace(inp.info, selection=None, collapsed=True, character_index=len(inp.text))
+        def move():
+            inp.info = replace(inp.info, character_index=len(inp.text), x=inp.info.x + 6)
+        monkeypatch.setattr(inp, "_move", move)
+    else:
+        inp._move()
+        if backend == "mac":
+            request.getfixturevalue("mac_focus")
+    c.set_corrector(FakeCorrector())
+    start(c)
+    c._on_asr_update(c._generation, "我们在做错了", False)
+    assert inp.text == "原文😀我们在做错了"
+    c._on_asr_update(c._generation, "我们在座。", False)
+    assert inp.text == "原文😀我们在座。"
+    clock.advance(0.4)
+    c._on_tick()
+    assert wait_until(lambda: c._pending_future is not None and c._pending_future.done())
+    c._on_tick()
+    assert inp.text == "原文😀我们在做。" and c.state == LISTENING
+    c.request_toggle()
+    c._on_asr_update(c._generation, "我们在座。", True)
+    assert inp.text == "原文😀我们在做。" and c.state == IDLE
+
+
+@pytest.mark.parametrize("moved", [None, 0, 55])
+def test_uia_lost_position_stops_before_second_backspace(env, monkeypatch, moved):
+    c, inp, *_ = env
+    inp.info = replace(inp.info, selection=None, collapsed=True, character_index=2)
+    def move():
+        inp.info = replace(inp.info, character_index=2 + len(inp.text) if len(inp.text) == 3 else moved)
+    monkeypatch.setattr(inp, "_move", move)
+    start(c)
+    c._on_asr_update(c._generation, "甲乙丙", False)
+    c._on_asr_update(c._generation, "修订", False)
+    assert c.state == IDLE and inp.text == "甲乙"
+
+
+def test_windows_relative_caret_revises_then_stops_on_manual_jump(env, monkeypatch):
+    c, inp, _, _, clock, *_ = env
+    inp.info = replace(inp.info, selection=None, collapsed=True, position_id=10)
+    previous = 0
+    def move():
+        nonlocal previous
+        step = len(inp.text) - previous
+        previous = len(inp.text)
+        assert abs(step) == 1
+        inp.info = replace(inp.info, position_id=inp.info.position_id + 1, position_step=step)
+    monkeypatch.setattr(inp, "_move", move)
+    c.set_corrector(FakeCorrector())
+    start(c)
+    for raw, expected in [("我们在座。", "我们在做。"), ("我们在座。继续说话。", "我们在做。继续说话。")]:
+        c._on_asr_update(c._generation, raw, False)
+        if raw == "我们在座。":
+            assert inp.text == raw
+        clock.advance(0.4)
+        c._on_tick()
+        assert wait_until(lambda: c._pending_future is not None and c._pending_future.done())
+        c._on_tick()
+        assert inp.text == expected and c.state == LISTENING
+    inp.info = replace(inp.info, position_id=99)
+    c.request_toggle()
+    c._on_asr_update(c._generation, raw + "新内容。", True)
+    assert wait_until(lambda: c._pending_future is not None and c._pending_future.done())
+    c._on_tick()
+    assert inp.text == expected and c.state == IDLE
+
+
+@pytest.mark.parametrize("blocked", [False, True])
+def test_windows_without_range_provider_commits_once_unless_selection_change(env, blocked):
+    c, inp, _, _, clock, *_ = env
+    inp.info = replace(inp.info, selection=None, append_only=True)
+    start(c)
+    c._on_asr_update(c._generation, "部分结果", False)
+    clock.advance(0.5)
+    c._on_tick()
+    assert not inp.text
+    c.request_toggle()
+    inp.info = replace(inp.info, selection_blocked=blocked)
+    c._on_asr_update(c._generation, "完整结果", True)
+    assert inp.text == ("" if blocked else "完整结果")
+    assert inp.type_calls == int(not blocked)
+
+
+def test_long_translation_publishes_in_order_with_per_segment_budget(env, monkeypatch):
+    c, inp, _, _, clock, *_ = env
+    monkeypatch.setattr("yuliu.controller.active_cleanup", lambda cfg: ("", "English"))
+    corrector = FakeCorrector()
+    corrector.mutate = lambda req: ("Done.", True, "ok", True, "")
+    c.set_corrector(corrector)
+    start(c)
+    c.request_toggle()
+    c._on_asr_update(c._generation, "明天开会。" * 70, True)
+    for _ in range(15):
+        if c.state == IDLE:
+            break
+        assert wait_until(lambda: c._pending_future is not None and c._pending_future.done())
+        clock.advance(0.6)
+        c._on_tick()
+    assert c.state == IDLE and len(corrector.calls) > 4
+    assert "".join(r.fragment for r in corrector.calls) == "明天开会。" * 70
+    assert inp.text.count("Done.") == len(corrector.calls) and "明天" not in inp.text
+
+
+def test_dual_streams_and_rechecks_revised_winner(env):
     controller, inp, _, _, clock, *_ = env
     controller.update_config(replace(controller.config, asr_mode="dual"))
     corrector = FakeCorrector()
@@ -463,16 +710,18 @@ def test_dual_waits_for_review_and_corrects_only_the_winner(env):
     controller._on_asr_update(gen, "我们在座项目汇报", False)
     clock.advance(0.3)
     controller._on_tick()
-    assert inp.text and not corrector.calls
+    assert wait_until(lambda: controller._pending_future.done())
+    controller._on_tick()
+    assert inp.text == "我们在做项目汇报" and not corrector.calls[0].final
     controller.request_toggle()
     clock.advance(5)
     controller._on_tick()
-    assert controller.state == FINALIZING and not corrector.calls
+    assert controller.state == FINALIZING and len(corrector.calls) == 1
     controller._on_asr_update(gen, "我们正在做汇报。", True)
     controller._on_asr_update(gen, "迟到的副路", True)
-    assert wait_until(lambda: bool(corrector.calls))
+    assert wait_until(lambda: controller._pending_future.done())
     controller._on_tick()
-    assert len(corrector.calls) == 1 and corrector.calls[0].fragment == "我们正在做汇报。"
+    assert len(corrector.calls) == 2 and corrector.calls[-1].fragment == "我们正在做汇报。"
     assert inp.text == "我们正在做汇报。"
 
 
@@ -494,7 +743,7 @@ def test_final_correction_is_applied_after_stop(env):
 
 
 @pytest.mark.parametrize("accepted", [True, False])
-def test_cleanup_runs_once_on_stop_with_raw_fallback(env, accepted):
+def test_cleanup_streams_with_raw_fallback(env, accepted):
     controller, inp, _, _, clock, *_ = env
     controller.update_config(replace(controller.config, cleanup_enabled=True))
     corrector = FakeCorrector()
@@ -506,18 +755,20 @@ def test_cleanup_runs_once_on_stop_with_raw_fallback(env, accepted):
     controller._on_asr_update(generation, text, False)
     clock.advance(0.2)
     controller._on_tick()
-    assert inp.text == text and controller._pending_future is None
+    assert wait_until(lambda: controller._pending_future.done())
+    controller._on_tick()
+    assert inp.text == ("下午三点开会。" if accepted else text)
     controller.request_toggle()
     controller._on_asr_update(generation, text, True)
-    assert wait_until(lambda: controller._pending_future is not None and controller._pending_future.done())
+    assert controller._pending_future is None
     controller._on_tick()
     assert controller.state == IDLE and len(corrector.calls) == 1
     request = corrector.calls[0]
-    assert request.final and request.fragment == text and request.cleanup_prompt == DEFAULT_CLEANUP_PROMPT
+    assert not request.final and request.fragment == text and request.cleanup_prompt == DEFAULT_CLEANUP_PROMPT
     assert inp.text == ("下午三点开会。" if accepted else text)
 
 
-def test_translation_uses_snapshot_and_replaces_only_on_final(env, monkeypatch):
+def test_translation_uses_snapshot_and_commits_before_stop(env, monkeypatch):
     controller, inp, _, _, clock, *_ = env
     monkeypatch.setattr("yuliu.controller.active_cleanup", lambda cfg: ("", "中文"))
     corrector = FakeCorrector()
@@ -529,10 +780,12 @@ def test_translation_uses_snapshot_and_replaces_only_on_final(env, monkeypatch):
     controller._on_asr_update(gen, text, False)
     clock.advance(0.25)
     controller._on_tick()
-    assert inp.text == text and not corrector.calls
+    assert wait_until(lambda: controller._pending_future.done())
+    controller._on_tick()
+    assert inp.text == "请关门。" and controller.state == LISTENING
     controller.request_toggle()
     controller._on_asr_update(gen, text, True)
-    assert wait_until(lambda: controller._pending_future is not None and controller._pending_future.done())
+    assert controller._pending_future is None
     controller._on_tick()
     assert inp.text == "请关门。" and len(corrector.calls) == 1
     assert corrector.calls[0].translation_target == "中文" and not corrector.calls[0].cleanup_prompt

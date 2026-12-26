@@ -88,10 +88,11 @@ javac --release 11 -encoding UTF-8 -cp "$PLAT" -d "$WORK/classes" "$SRC"/*.java 
 java -ea -cp "$WORK/classes" io.yuliu.mobile.PressTest
 java -ea -cp "$WORK/classes:$PLAT" io.yuliu.mobile.InputTest
 java -ea -cp "$WORK/classes" io.yuliu.mobile.ProofreadPromptTest
-javac --release 11 -encoding UTF-8 -cp "$WORK/classes" -d "$WORK/classes" "$T/ModelStateTest.java" "$T/ModelDownloadTest.java" "$T/ModelCardSettingsTest.java" "$T/PadGestureTest.java" "$T/PadBoundsTest.java" "$T/DualTest.java"
+javac --release 11 -encoding UTF-8 -cp "$WORK/classes" -d "$WORK/classes" "$T/ModelStateTest.java" "$T/ModelDownloadTest.java" "$T/ModelCardSettingsTest.java" "$T/PadGestureTest.java" "$T/PadBoundsTest.java" "$T/DualTest.java" "$T/StreamCorrectionTest.java"
 java -ea -cp "$WORK/classes" io.yuliu.mobile.PadGestureTest
 java -ea -cp "$WORK/classes" io.yuliu.mobile.PadBoundsTest
 java -ea -cp "$WORK/classes" io.yuliu.mobile.DualTest
+java -ea -cp "$WORK/classes" io.yuliu.mobile.StreamCorrectionTest
 java -ea -cp "$WORK/classes" io.yuliu.mobile.ModelCardSettingsTest
 java -ea -cp "$WORK/classes" io.yuliu.mobile.ModelStateTest
 java -ea -cp "$WORK/classes" io.yuliu.mobile.ModelDownloadTest

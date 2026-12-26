@@ -2,8 +2,9 @@ package io.yuliu.mobile;
 
 import android.content.Context;
 import java.io.*;
-import java.security.*;
-import org.json.*;
+import java.util.concurrent.*;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 
 /** One fixed selection per standby. The optional second recognizer owns its own worker. */
 final class Engines implements AutoCloseable {
@@ -17,7 +18,9 @@ final class Engines implements AutoCloseable {
     private final String organizingPrompt, translationTarget;
     final boolean correctionRequested;
     volatile boolean fallback;
-    volatile int attempts;
+    volatile int attempts, segments;
+    private final ExecutorService corrections=Executors.newSingleThreadExecutor(r->new Thread(r,"dictation-correction"));
+    private StreamCorrection stream;
     Engines(Context c) throws Exception { this(c,stage -> {}); }
     Engines(Context c,java.util.function.Consumer<String> progress) throws Exception {
         ModelLibrary lib=new ModelLibrary(c);
@@ -71,7 +74,7 @@ final class Engines implements AutoCloseable {
                 String second=sense.finish();
                 if (offline==null) return second;
                 secondaryFailed=false;
-                return CandidateChoice.choose(partial,second,fix==null ? null : fix::compare);
+                return choose(second);
             } catch (Exception failure) {
                 if (offline==null) throw failure;
                 secondaryFailed=true;
@@ -85,19 +88,60 @@ final class Engines implements AutoCloseable {
         if (transcript.length()>8192) throw new IOException("结果过长");
         return transcript;
     }
-    String finish(String text) {
-        if (!correctionRequested || text.trim().isEmpty()) return text;
-        attempts++; fallback=true;
-        try {
-            String output=fix!=null ? fix.infer(text,organizingPrompt,translationTarget)
-                    : remoteFix!=null ? remoteFix.correct(text,organizingPrompt,translationTarget) : "";
-            String clean=translationTarget.isEmpty() ? Proofread.choose(text,output,organizingPrompt)
-                    : Proofread.chooseTranslation(text,output);
-            fallback=output.isEmpty() || clean.equals(text) && !output.trim().equals(text);
-            return clean;
-        } catch (Exception | LinkageError bad) { return text; }
+
+    String sensePreview() throws Exception {
+        return offline==null && sense!=null ? sense.preview() : "";
     }
+
+    private String choose(String second) {
+        String first=partial;
+        if (fix==null || stream!=null && stream.busy()) return CandidateChoice.choose(first,second,null);
+        // The optional judge shares the same llama context. Never race inference or release.
+        Future<String> vote=corrections.submit(()->CandidateChoice.choose(first,second,fix::compare));
+        try { return vote.get(2600,TimeUnit.MILLISECONDS); }
+        catch (Exception unavailable) { vote.cancel(true); return first; }
+    }
+
+    private String correct(String text) throws Exception {
+        segments++;
+        String source=translationTarget.isEmpty() ? text : Proofread.translationSource(text);
+        String output=fix!=null ? fix.infer(source,organizingPrompt,translationTarget)
+                : remoteFix.correct(source,organizingPrompt,translationTarget);
+        String clean=translationTarget.isEmpty() ? Proofread.choose(source,output,organizingPrompt)
+                : Proofread.chooseTranslation(source,output);
+        if (output.isEmpty() || clean.equals(source) && !output.trim().equals(source)) return null;
+        return clean.equals(source) ? text : clean;
+    }
+
+    private StreamCorrection stream() {
+        if (stream==null) stream=new StreamCorrection(corrections,this::correct,!translationTarget.isEmpty());
+        return stream;
+    }
+
+    String preview(String text,long nowMs) {
+        return fix==null && remoteFix==null ? text : stream().preview(text,nowMs);
+    }
+
+    String finish(String text) { return finish(text,()->false,s->{}); }
+
+    String finish(String text,BooleanSupplier cancelled,Consumer<String> preview) {
+        if (!correctionRequested || text.trim().isEmpty()) return text;
+        attempts++;
+        if (fix==null && remoteFix==null) return text;
+        try {
+            String result=stream().finish(text,cancelled,preview);
+            fallback=stream.fallback;
+            return result;
+        } finally { clearStream(); }
+    }
+
+    private void clearStream() {
+        if (stream!=null) stream.cancel();
+        stream=null;
+    }
+
     void reset() {
+        clearStream();
         partial="";
         if (sense!=null) sense.reset();
         if (offline!=null) offline.reset();
@@ -105,7 +149,9 @@ final class Engines implements AutoCloseable {
     }
     public void close() {
         if (sense!=null) sense.close();
-        if (fix!=null) fix.close();
+        clearStream();
+        if (fix!=null) corrections.execute(fix::close);
+        corrections.shutdown();
         if (offline!=null) offline.close();
         audio=null;
     }
