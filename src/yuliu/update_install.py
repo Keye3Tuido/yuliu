@@ -180,8 +180,8 @@ $new = Join-Path $stage 'Yuliu-Windows-x64.exe'
 $backup = Join-Path $stage 'previous.exe'
 $ready = Join-Path $stage 'started'
 $proc = Get-Process -Id $env:YULIU_PARENT -ErrorAction SilentlyContinue
-if ($proc -and !$proc.WaitForExit(30000)) { exit 1 }
-if ((Get-FileHash -LiteralPath $new -Algorithm SHA256).Hash -ne $env:YULIU_SHA) { exit 2 }
+if ($proc -and !$proc.WaitForExit(30000)) { throw 'Previous process did not exit' }
+if ((Get-FileHash -LiteralPath $new -Algorithm SHA256).Hash -ne $env:YULIU_SHA) { throw 'Staged SHA256 mismatch' }
 # The PyInstaller onefile bootloader can outlive the GUI and briefly lock the image.
 for ($i=0; $i -lt 100; $i++) {
     try {
@@ -189,7 +189,7 @@ for ($i=0; $i -lt 100; $i++) {
         break
     } catch [IO.IOException] { Start-Sleep -Milliseconds 150 }
 }
-if (!(Test-Path -LiteralPath $backup)) { exit 3 }
+if (!(Test-Path -LiteralPath $backup)) { throw 'Cannot replace the installed executable' }
 try {
     $child = Start-Process -FilePath $target -ArgumentList @('--update-token', $env:YULIU_TOKEN) -PassThru
     for ($i=0; $i -lt 600; $i++) {

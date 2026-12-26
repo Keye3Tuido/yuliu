@@ -11,6 +11,8 @@ def main():
         sys.executable = sys.argv.pop(1)
         sys.frozen = True
     root = install.installation().parent
+    if sys.platform == "win32":
+        (root / ("new-entry" if len(sys.argv) > 1 else "old-entry")).touch()
     if len(sys.argv) == 1:
         (root / "restored").touch()
     else:

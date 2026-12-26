@@ -11,7 +11,7 @@ import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -82,7 +82,19 @@ def stage_and_restart(root):
     assert manager.ready and manager.ready.release == release, host.window.mock_calls
     assert install.installation() == target
     print("AUTO_CHECK_DOWNLOAD_VERIFY_OK", flush=True)
-    install.restart(manager.ready)
+    if sys.platform == "win32":
+        # The outgoing process exits before the helper. Keep both streams out of its
+        # capture pipes so pytest can report PowerShell and child startup failures.
+        spawn = subprocess.Popen
+
+        def trace_helper(*args, **kwargs):
+            with (root / "helper.log").open("wb") as log:
+                return spawn(*args, **dict(kwargs, stdout=log, stderr=log))
+
+        with patch.object(subprocess, "Popen", trace_helper):
+            install.restart(manager.ready)
+    else:
+        install.restart(manager.ready)
 
 
 @pytest.mark.skipif(not api.platform_asset(), reason="requires native arm64 Mac or x64 Windows")
@@ -116,7 +128,11 @@ def test_native_update_roundtrip(tmp_path, windows_exe, starts):
         if marker.exists() and (not starts or not stages):
             break
         time.sleep(0.15)
-    assert marker.is_file(), list(root.iterdir())
+    if not marker.is_file():
+        log = root / "helper.log"
+        detail = log.read_bytes().decode("utf-8", errors="replace")[-3000:] if log.is_file() else ""
+        pytest.fail(f"No {marker.name}; target changed={target.stat().st_ino != original_inode}; "
+                    f"files={[str(p.relative_to(root)) for p in root.rglob('*')]}; helper={detail}")
     print(sys.platform, "auto-check, verified download, swap,", marker.name, "OK")
     assert (target.stat().st_ino != original_inode) == starts
     assert sentinel.read_bytes() == b"must survive"
