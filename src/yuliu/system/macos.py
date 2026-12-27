@@ -218,6 +218,10 @@ class MacInput:
             return None
 
     # -- editability / caret --------------------------------------------
+    def _generic_caret(self, token: str, role: object) -> CaretInfo:
+        return CaretInfo(True, x=120, y=120, height=24, token=token,
+                         control=str(role), append_only=True)
+
     def get_caret(self) -> CaretInfo:
         if not self._load():
             return CaretInfo(False, reason=_missing_reason(ImportError()))
@@ -225,6 +229,7 @@ class MacInput:
         ok, reason = self.permissions_ok()
         if not ok:
             return CaretInfo(False, reason=reason)
+        token = None
         try:
             element = self._focused_element(as_mod)
             if element is None:
@@ -233,15 +238,17 @@ class MacInput:
             subrole = self._attr(as_mod, element, "AXSubrole")
             if subrole in _SECURE_ROLES or role in _SECURE_ROLES:
                 return CaretInfo(False, secure=True, control=str(role), reason="密码或安全输入框不支持听写")
+            # PyObjC may wrap the same AXUIElementRef in a different Python
+            # object on every poll. Compare native controls, not proxy addresses.
+            if self._focus_element is None or not as_mod.CFEqual(self._focus_element, element):
+                self._focus_element = element
+                self._focus_serial += 1
+            token = f"{self._focus_serial}:{role}:{subrole}"
+            # Focus exists. Role, enabled and read-only metadata are not vetoes:
+            # use the precise writing path when possible, otherwise append only.
             enabled = self._attr(as_mod, element, "AXEnabled")
-            if enabled is False:
-                return CaretInfo(False, control=str(role), reason="当前焦点控件已禁用")
-            if role not in _EDIT_ROLES:
-                return CaretInfo(False, control=str(role), reason=f"当前焦点是 {role}，不是可编辑输入框")
-            # If the value attribute explicitly reports not-settable, treat it
-            # as read-only. Some web editors do not expose this attribute; fail
-            # open only when the API gives a definite False for a straightforward
-            # text field.
+            if enabled is False or role not in _EDIT_ROLES:
+                return self._generic_caret(token, role)
             settable = None
             try:
                 res = as_mod.AXUIElementIsAttributeSettable(element, "AXValue", None)
@@ -252,16 +259,9 @@ class MacInput:
             except Exception:
                 settable = None
             if settable is False and role in {"AXTextField", "AXComboBox"}:
-                return CaretInfo(False, control=str(role), reason="当前输入框可能为只读")
-            # PyObjC may wrap the same AXUIElementRef in a different Python
-            # object on every poll. Compare native controls, not proxy addresses.
-            if self._focus_element is None or not as_mod.CFEqual(self._focus_element, element):
-                self._focus_element = element
-                self._focus_serial += 1
-            token = f"{self._focus_serial}:{role}:{subrole}"
+                return self._generic_caret(token, role)
             selected = self._attr(as_mod, element, "AXSelectedTextRange")
             if selected is None:
-                # Some editors expose only the plural AX range attribute.
                 ranges = self._attr(as_mod, element, "AXSelectedTextRanges")
                 if ranges is not None and len(ranges) == 1:
                     selected = ranges[0]
@@ -275,10 +275,14 @@ class MacInput:
                 except Exception:
                     box = (120.0, 120.0, 24.0)
             x, y, height = box
+            if selection is None:
+                return self._generic_caret(token, role)
             return CaretInfo(True, x=int(round(x)), y=int(round(y)), height=int(round(height)),
                              token=token, control=str(role), selection=selection,
                              text_length=int(length) if isinstance(length, int) and length >= 0 else None)
         except Exception as exc:
+            if token is not None:
+                return self._generic_caret(token, role)
             return CaretInfo(False, reason=f"读取输入焦点失败（{type(exc).__name__}）")
 
     def still_same(self, info: CaretInfo) -> bool:

@@ -41,7 +41,7 @@ final class Editors {
             case InputType.TYPE_CLASS_PHONE:
             case InputType.TYPE_CLASS_DATETIME:
                 return true;
-            default: return false;
+            default: return true;  // focus exists; do not add an input-type whitelist
         }
     }
 

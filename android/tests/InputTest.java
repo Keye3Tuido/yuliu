@@ -394,7 +394,7 @@ public final class InputTest {
         EditorSession.start(null, () -> {});
         assert EditorSession.begin() == null;
         assert Editors.accepts(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
-        assert !Editors.accepts(InputType.TYPE_NULL);
+        assert Editors.accepts(InputType.TYPE_NULL); // focused editor, no input-type whitelist
         assert !Editors.accepts(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         assert !Editors.accepts(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
         assert !Editors.accepts(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD);

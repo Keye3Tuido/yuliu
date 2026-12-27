@@ -191,7 +191,6 @@ def test_mac_same_field_survives_first_tick_refresh_and_write(env, mac_focus, ac
 
 @pytest.mark.parametrize("attribute, value", [
     ("identity", None), ("subrole", "AXSecureTextField"),
-    ("enabled", False), ("writable", False),
 ])
 def test_mac_unsafe_focus_stops_before_insertion(env, mac_focus, attribute, value):
     controller, inp, *_ = env
@@ -200,6 +199,19 @@ def test_mac_unsafe_focus_stops_before_insertion(env, mac_focus, attribute, valu
     controller._on_asr_update(controller._generation, "不能写入", False)
     assert controller.state == IDLE
     assert inp.text == ""
+
+
+@pytest.mark.parametrize("attribute, value", [("enabled", False), ("writable", False)])
+def test_mac_focus_metadata_does_not_veto_terminal_output(env, mac_focus, attribute, value):
+    controller, inp, *_ = env
+    start(controller)
+    setattr(mac_focus, attribute, value)
+    controller._on_asr_update(controller._generation, "可以写入", False)
+    assert controller.state == LISTENING
+    controller.request_toggle()
+    controller._on_asr_update(controller._generation, "可以写入。", True)
+    assert controller.state == IDLE
+    assert inp.text == "可以写入。"
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="requires native AX objects")

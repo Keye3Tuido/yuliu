@@ -46,13 +46,13 @@
 1. 本地 ASR 模型已载入并预热；
 2. `device_available()` 确认所选设备有输入通道（真正打开失败也会拒绝开始）；
 3. 平台输入权限正常；
-4. `get_caret()` 返回可编辑、非密码、非只读的焦点。
+4. `get_caret()` 返回系统存在且非密码的输入焦点；不再按控件类型、只读标志或选区接口否决，精确定位不可用时退化为终稿追加。
 
 全部通过才打开麦克风、创建流并进入 `listening`。同一时刻只允许一个会话。`request_toggle()` 在聆听中请求停止、在收尾中只提示正在完成（不提前冻结或丢弃）、在空闲时尝试开始；`request_hold_stop()` 只结束长按启动的会话。停止不依赖焦点是否仍在输入框。
 
 以下事件立即中止并冻结会话（不再继续改，不回滚用户已做的按键）：
 
-- `still_same()` 失效、周期性 UIA/AX 探测发现焦点控件变化或只读/密码化；
+- `still_same()` 失效、焦点控件变化、失焦或变为密码框；
 - 会话中出现不属于停止快捷键前缀的普通按键、鼠标点击（`HotkeyManager.user_activity`）；
 - 合成退格/文字失败，或写入前发现焦点改变；
 - 单次差异需要回退超过 80 个字符，防止失控删除。
@@ -127,7 +127,7 @@ Mac 开始听写时可用首次非空输入直接替换一个明确选区，不�
 
 - 全局快捷键由 `src/yuliu/system/windows_hotkeys.py` 的独立消息线程经 `RegisterHotKey` 注册与分发，不依赖管理员进程的低级键盘钩子。切换键含 `MOD_NOREPEAT`，每次物理按下只产生一个 `WM_HOTKEY`；长按 `F8` 保留系统自动重复，普通窗口通过定时读取 `GetAsyncKeyState` 和 pynput 的 key-up 快速结束，若 UIPI 隐藏键状态，则用自动重复作为“仍按住”的心跳，静默超过系统重复延迟加余量即判定松开。pynput 继续负责键盘/鼠标活动信号和原生注册失败时的回退；原生可用时不再重复发出切换/长按动作。设置页录入快捷键期间会暂停系统注册，保存或取消后再注册，避免系统抢先消费录入按键。原生注册失败会发出提示并退回 pynput 监听。
 - 前台窗口、线程焦点与 caret 句柄由 `GetForegroundWindow` / `GetGUIThreadInfo` 快速获取，用于每 80 ms 的 `still_same()` 廉价校验。
-- 启动前和约每 320 ms 用 `uiautomation` 的 `GetFocusedControl()` 检查：ControlType 为 Edit/Document/ComboBox、IsEnabled、HasKeyboardFocus、ValueIsReadOnly 不为 True、IsPassword 为 False。不报告只读属性时仅视为未知，不直接拒绝，但明确报告只读或密码时会拒绝。
+- 启动前和约每 320 ms 用系统 `GetGUIThreadInfo.hwndFocus` 确认键盘焦点存在；UIA 只用于定位、密码检查并尝试精确定位。控件类型、只读标志或选区读取失败不阻止开始，转为结束时的一次追加。
 - Caret 位置来自 UIA TextPattern 选中范围的最后一组边界矩形；取不到时退回控件外接矩形附近。UIA/Win32 返回物理屏幕像素，`overlay.physical_to_qt()` 用当前显示器矩形与 Qt 逻辑 geometry/devicePixelRatio 映射到逻辑坐标（本机 3840×2160 物理 / 1920×1080 逻辑、DPR 2）。
 - Windows 在标准 Unicode Edit / RichEdit 折叠选区使用 `EM_REPLACESEL` 直接插入；其他编辑器使用 `KEYEVENTF_UNICODE`。退格仍逐次验证，写入结果不明时不重试。
 
