@@ -60,7 +60,7 @@ class AppConfig:
     autostart: bool = False
     continue_in_background: bool = True
     auto_update: bool = True
-    asr_mode: str = "dual"  # Independent of legacy external card IDs.
+    asr_mode: str = "default"  # Independent of legacy external card IDs.
     sensevoice_settings: dict[str, str] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -115,7 +115,7 @@ class AppConfig:
         cfg.toggle_shortcut = cfg.toggle_shortcut.strip().lower() or default_toggle_shortcut()
         cfg.hold_key = cfg.hold_key.strip().lower() or "f8"
         if cfg.asr_mode not in ASR_MODES:
-            cfg.asr_mode = "dual"
+            cfg.asr_mode = "default"
         cfg.external_llm_url = cfg.external_llm_url.strip().rstrip("/")
         if len(cfg.cleanup_prompt) > MAX_CLEANUP_PROMPT_CHARS or not cfg.cleanup_prompt.strip() or "\x00" in cfg.cleanup_prompt:
             cfg.cleanup_prompt = ""

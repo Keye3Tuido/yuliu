@@ -311,7 +311,7 @@ public final class MainActivity extends Activity {
         if (speech) return;
         ModelCardSettings saved=library.settings(kind,id);
         text(item,"当前 · "+saved.mode.label+(saved.translation().isEmpty()?"":" → "+saved.language),13,ACCENT,true,6);
-        add(item,action(this,"自定义提示词",v->editPrompt()),10,false);
+        add(item,action(this,"选择整理模板或自定义提示词",v->editPrompt()),10,false);
     }
 
     private EditText multiline(LinearLayout form,String title,String value,int rows) {
@@ -326,24 +326,89 @@ public final class MainActivity extends Activity {
     private void editPrompt() {
         if (!editable()) return;
         ModelCardSettings saved=library.settings(ModelLibrary.FIX,ModelLibrary.DEFAULT);
-        LinearLayout form=box(false);
+        ScrollView scroll=new ScrollView(this); LinearLayout form=box(false); scroll.addView(form);
         int m=dp(this,20); form.setPadding(m,0,m,m);
-        EditText prompt=multiline(form,"最多 "+Proofread.PROMPT_LIMIT+" 字。留空恢复基础纠错。",
-                saved.mode==Mode.CUSTOM ? saved.custom : "",4);
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Qwen 自定义提示词").setView(form)
+        TemplateFields template=new TemplateFields(form,saved);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Qwen 整理模板").setView(scroll)
                 .setPositiveButton("保存",null).setNegativeButton("取消",null).create();
         dialog.show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
             if (!editable()) return;
-            String value=prompt.getText().toString();
-            if (!Proofread.validPrompt(value)) {
-                prompt.setError("请缩短提示词并移除无效字符"); return;
-            }
-            Mode mode=Proofread.blankPrompt(value) ? Mode.ORIGINAL : Mode.CUSTOM;
-            library.saveSettings(ModelLibrary.FIX,ModelLibrary.DEFAULT,
-                    new ModelCardSettings(saved.description,mode,saved.language,value));
+            ModelCardSettings settings=template.read(saved);
+            if (settings==null) return;
+            library.saveSettings(ModelLibrary.FIX,ModelLibrary.DEFAULT,settings);
             dialog.dismiss(); display();
         });
+    }
+
+    private EditText inputField(LinearLayout p,String title,String value) {
+        text(p,title,13,MUTED,false,12);
+        EditText field=new EditText(this);field.setTextColor(TEXT);field.setTextSize(15);field.setSingleLine(true);
+        field.setText(value);add(p,field,3,false);return field;
+    }
+
+    private final class TemplateFields {
+        private final RadioGroup choices=new RadioGroup(MainActivity.this);
+        private final EditText target,custom;
+
+        TemplateFields(LinearLayout form,ModelCardSettings saved) {
+            text(form,"整理模板 · 只对这张卡生效",15,TEXT,true,14);
+            add(form,choices,4,false);
+            int checked=View.NO_ID;
+            for (Mode mode:Mode.values()) {
+                RadioButton button=new RadioButton(MainActivity.this);
+                button.setId(View.generateViewId()); button.setTag(mode);
+                button.setText(mode.label); button.setTextColor(TEXT);
+                choices.addView(button,MATCH_PARENT,WRAP_CONTENT);
+                if (mode==saved.mode) checked=button.getId();
+            }
+            TextView help=text(form,"",13,MUTED,false,4);
+            LinearLayout translation=box(false); add(form,translation,0,false);
+            target=inputField(translation,"目标语言（可直接输入，如 zh-CN）",saved.language);
+            String[] languages={"中文","英语","日语","韩语","法语","德语","西班牙语","葡萄牙语","意大利语","俄语","阿拉伯语"};
+            add(translation,action(MainActivity.this,"选择常用语言",v->new AlertDialog.Builder(MainActivity.this)
+                    .setTitle("目标语言").setItems(languages,(d,i)->{
+                        target.setText(languages[i]); target.setError(null);
+                    }).show()),4,false);
+            LinearLayout prompt=box(false); add(form,prompt,0,false);
+            custom=multiline(prompt,"自定义提示词（最多 "+Proofread.PROMPT_LIMIT+" 字）",saved.custom,4);
+            add(prompt,action(MainActivity.this,"恢复默认提示词",v->choices.check(choices.findViewWithTag(Mode.CONCISE).getId())),6,false);
+            choices.setOnCheckedChangeListener((group,id)->{
+                Mode mode=selectedMode();
+                translation.setVisibility(mode==Mode.TRANSLATE ? View.VISIBLE : View.GONE);
+                prompt.setVisibility(mode==Mode.CUSTOM ? View.VISIBLE : View.GONE);
+                switch (mode) {
+                    case ORIGINAL: help.setText("仅基础纠错，不额外整理。"); break;
+                    case CONCISE: help.setText(Proofread.DEFAULT_PROMPT); break;
+                    case TRANSLATE: help.setText("按稳定短句翻译成目标语言。本地模型适合短句，过长或翻译失败时保留原文。"); break;
+                    case CUSTOM: help.setText("可用多种语言填写。翻译请改选「翻译」模板。"); break;
+                }
+            });
+            choices.check(checked);
+        }
+
+        private Mode selectedMode() {
+            return (Mode)choices.findViewById(choices.getCheckedRadioButtonId()).getTag();
+        }
+
+        ModelCardSettings read(ModelCardSettings saved) {
+            Mode mode=selectedMode();
+            String language=target.getText().toString().trim();
+            String instruction=custom.getText().toString();
+            if (!Proofread.validTranslationTarget(language)) {
+                if (mode==Mode.TRANSLATE) {
+                    target.setError("请填 1–40 字的语言名，仅限字母、空格和短横线"); target.requestFocus(); return null;
+                }
+                language=saved.language;
+            }
+            if (!Proofread.validPrompt(instruction) || Proofread.blankPrompt(instruction)) {
+                if (mode==Mode.CUSTOM) {
+                    custom.setError("请填写 1–"+Proofread.PROMPT_LIMIT+" 字的提示词"); custom.requestFocus(); return null;
+                }
+                instruction=saved.custom;
+            }
+            return new ModelCardSettings(saved.description,mode,language,instruction);
+        }
     }
 
     private boolean wasInstalling;

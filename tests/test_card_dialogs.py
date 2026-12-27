@@ -59,7 +59,7 @@ if __name__ == "__main__":
         if isinstance(window, ModelCardsWindow):
             buttons = [w.text() for w in window.findChildren(QPushButton) if w.isVisible()]
             if kind == "asr":
-                assert buttons.count("配置") == 2 and buttons.count("单独启用") == 2
+                assert "配置" not in buttons and buttons.count("单独启用") == 2
                 assert MODEL_SOURCES["sensevoice"] in text
             else:
                 assert buttons == ["配置"]
@@ -92,7 +92,8 @@ if __name__ == "__main__":
     def configure_default(d):
         check_ui(d, "llm")
         assert not hasattr(d, "origin_combo")
-        d.description_edit.setPlainText("本地\n整理")
+        assert not hasattr(d, "description_edit")
+        assert [d.mode_combo.itemText(i) for i in range(d.mode_combo.count())] == ["原样输出", "精简口语", "翻译", "自定义"]
         d.mode_combo.setCurrentText("翻译")
         assert d.target_combo.currentText() == "中文"
         for bad in ("", "中文。改写", "x" * 41):
@@ -121,7 +122,6 @@ if __name__ == "__main__":
     edit = CardEditorDialog(None, "llm", card=active_card("llm", host.config))
     assert edit.target_combo.currentText() == "zh-CN"
     edit.restore_prompt.click()
-    edit.description_edit.clear()
     edit.confirm_button.click()
     host.update_model_card("llm", edit.card_result())
     saved = host.config_store.load()
@@ -133,15 +133,7 @@ if __name__ == "__main__":
     assert "never-persist-this-value" not in host.config_store.path.read_text(encoding="utf-8")
     assert os.environ["YULIU_LLM_API_KEY"] == "never-persist-this-value"
 
-    asr = CardEditorDialog(None, "asr", card=default_card("asr"))
-    assert not hasattr(asr, "mode_combo")
-    asr.description_edit.setPlainText("语" * 501)
-    asr.confirm_button.click()
-    assert asr.card_result() is None
-    asr.description_edit.setPlainText("普通话")
-    asr.confirm_button.click()
-    host.update_model_card("asr", asr.card_result())
-    assert active_card("asr", host.config_store.load())["description"] == "普通话"
+    assert host.config.correction_enabled
     assert active_cleanup(host.config) == (DEFAULT_CLEANUP_PROMPT, "")
 
     asr_window.refresh()
@@ -150,13 +142,13 @@ if __name__ == "__main__":
     assert not host.tasks.run.called
     host.tasks.is_running.return_value = False
     host.controller.state = "idle"
-    assert host.config.asr_mode == "dual" and not asr_window.dual_button.isEnabled()
+    assert host.config.asr_mode == "default" and asr_window.dual_button.isEnabled()
     host.use_model_card("asr", "sensevoice")
     assert host.config_store.load().asr_mode == "sensevoice"
     assert all("SenseVoice" in w.text() for w in (host.window.home_asr_mode, host.window.asr_mode_label, host.window.settings_asr_mode))
     host.update_model_card("asr", dict(sensevoice_card(host.config), description="会议日语"))
     assert host.config_store.load().sensevoice_settings["description"] == "会议日语"
-    assert default_card("asr", host.config)["description"] == "普通话"
+    assert default_card("asr", host.config)["description"] == default_card("asr")["description"]
     host.controller.state = "listening"
     host.use_model_card("asr", "default")
     assert host.config.asr_mode == "sensevoice"

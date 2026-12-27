@@ -147,12 +147,12 @@ def test_speech_modes_and_independent_notes_survive_builtin_selection(tmp_path):
         assert active_cleanup(saved) == ("", "日语")
 
 
-def test_new_legacy_and_invalid_modes_default_to_dual():
-    assert AppConfig().asr_mode == "dual"
+def test_new_legacy_and_invalid_modes_default_to_x_asr():
+    assert AppConfig().asr_mode == "default" and AppConfig().correction_enabled
     legacy = AppConfig.from_dict({"asr_card_id": "default", "correction_enabled": False}).with_builtin_models()
-    assert legacy.asr_mode == "dual" and not legacy.correction_enabled
+    assert legacy.asr_mode == "default" and not legacy.correction_enabled
     for invalid in (None, [], "custom", "service", 1):
         cfg = AppConfig.from_dict({"asr_mode": invalid, "asr_card_id": "sensevoice",
                                    "sensevoice_settings": "invalid"}).with_builtin_models()
-        assert cfg.asr_mode == "dual" and cfg.sensevoice_settings == {}
+        assert cfg.asr_mode == "default" and cfg.sensevoice_settings == {}
         assert all(lang in sensevoice_card(cfg)["description"] for lang in ("粤语", "日语", "韩语"))

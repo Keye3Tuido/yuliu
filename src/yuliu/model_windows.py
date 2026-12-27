@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (
 
 from .config import DEFAULT_CLEANUP_PROMPT
 from .model_cards import (
-    CLEANUP_MODES, DEFAULT_LANGUAGE, MAX_CLEANUP_PROMPT_CHARS, MAX_DESCRIPTION_CHARS,
+    CLEANUP_MODES, DEFAULT_LANGUAGE, MAX_CLEANUP_PROMPT_CHARS,
     default_card, valid_translation_target,
 )
 from .theme import set_inline_status
@@ -50,7 +50,7 @@ def _is_builtin(kind: str, card: dict) -> bool:
 
 
 class CardEditorDialog(QDialog):
-    """Edit a built-in model’s notes and, for local correction, its template."""
+    """Choose a prompt for the built-in correction model."""
 
     def __init__(self, parent, kind: str, *, card: dict | None = None,
                  options: list[dict] | None = None):
@@ -100,13 +100,6 @@ class CardEditorDialog(QDialog):
         outer.addLayout(buttons)
 
     def _build_card_settings(self, card: dict) -> None:
-        self.body.addWidget(_label(f"模型描述（选填，最多 {MAX_DESCRIPTION_CHARS} 字符）", "fieldLabel"))
-        self.description_edit = QPlainTextEdit()
-        self.description_edit.setAccessibleName("模型描述")
-        self.description_edit.setPlaceholderText("可记录支持的语言、用途和其他限制。描述不会发送给模型。")
-        self.description_edit.setPlainText(card.get("description", ""))
-        self.description_edit.setFixedHeight(85)
-        self.body.addWidget(self.description_edit)
         if self.kind == "asr":
             self.body.addWidget(_label("识别卡只把语音转为文字。请在修正卡上设置整理或翻译。", "tiny", wrap=True))
             return
@@ -166,10 +159,7 @@ class CardEditorDialog(QDialog):
         self.scroll.ensureWidgetVisible(target, 0, 24)
 
     def _collect_settings(self) -> dict:
-        description = self.description_edit.toPlainText()
-        if len(description) > MAX_DESCRIPTION_CHARS or "\x00" in description:
-            raise ValueError(f"描述最多 {MAX_DESCRIPTION_CHARS} 字符，不能含空字符。")
-        settings = {"description": description.strip()}
+        settings = {}
         if self.kind == "llm":
             mode = self.mode_combo.currentData()
             target = self.target_combo.currentText().strip()
@@ -228,8 +218,8 @@ class ModelCardsWindow(QWidget):
         title_col = _vbox(spacing=2)
         title_col.addWidget(_label("语音识别模型" if kind == "asr" else "本地纠错模型", "pageTitle"))
         title_col.addWidget(_label(
-            "默认双开：X-ASR 实时识别，SenseVoiceSmall 在听写结束时复核。双开占用更多内存，"
-            "启用本地 AI 修正后，Qwen 才会对照两份结果。" if kind == "asr" else
+            "默认使用 X-ASR 实时识别。SenseVoiceSmall 是五语非流式识别模型，可单独启用或与 X-ASR 同时启用。"
+            "双开时由 SenseVoiceSmall 收尾复核。" if kind == "asr" else
             "在本机校对识别结果。点击“配置”选择整理模板或翻译目标。", "pageSub", wrap=True))
         top.addLayout(title_col, 1)
         if kind == "asr":
@@ -335,12 +325,13 @@ class ModelCardsWindow(QWidget):
             box.addWidget(_label("整理模板：" + title, "fieldLabel", wrap=True))
 
         row = _hbox(spacing=8)
-        edit = QPushButton("配置")
-        edit.setObjectName("secondaryButton")
-        edit.setCursor(Qt.CursorShape.PointingHandCursor)
-        edit.clicked.connect(lambda _=False, c=card: self._edit_card(c))
-        row.addWidget(edit)
-        if self.kind == "asr":
+        if self.kind == "llm":
+            edit = QPushButton("配置")
+            edit.setObjectName("secondaryButton")
+            edit.setCursor(Qt.CursorShape.PointingHandCursor)
+            edit.clicked.connect(lambda _=False, c=card: self._edit_card(c))
+            row.addWidget(edit)
+        else:
             use = QPushButton("单独启用")
             use.setAccessibleName("单独启用 " + card["name"])
             use.setObjectName("secondaryButton")

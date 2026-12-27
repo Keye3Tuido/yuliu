@@ -357,7 +357,7 @@ class MainWindow(QMainWindow):
     # -- models page -----------------------------------------------------
     def _build_models_page(self) -> QScrollArea:
         scroll, box = self._new_scroll_page()
-        self._page_header(box, "模型与修正", "语音识别和文字修正均在本机运行。打开模型窗口可查看来源、编辑描述。")
+        self._page_header(box, "模型与修正", "语音识别和文字修正均在本机运行。打开模型窗口可切换内置识别模型、选择整理模板。")
 
         asr_card, asr_box = self._card()
         top = _hbox(spacing=12)
@@ -429,7 +429,7 @@ class MainWindow(QMainWindow):
         guide_box.addWidget(_label("卡片怎样用", "sectionTitle"))
         guide = QLabel(
             "<div style='line-height:165%'>"
-            "• 打开识别或纠错模型窗口，点击卡片上的“配置”填写描述。<br>"
+            "• 默认使用 X-ASR 和 Qwen，识别模型可单独或同时启用。<br>"
             "• 在纠错卡片中选择原样输出、精简口语、翻译或自定义提示词。<br>"
             "• 原样输出仍会进行基础纠错。只想要识别原文，请在设置中关闭本地 AI 修正。"
             "</div>"
