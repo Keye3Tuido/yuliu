@@ -369,7 +369,7 @@ class WindowsInput:
             if not bool(ctrl.IsEnabled) or not ctrl.HasKeyboardFocus:
                 return self._generic_caret(prefix, ctrl)
             pid = auto.PropertyId
-            password = bool(self._prop(ctrl, pid.IsPasswordProperty, True))
+            password = bool(self._prop(ctrl, pid.IsPasswordProperty, False))
             if password:
                 return CaretInfo(False, token=prefix, control=control_label, secure=True,
                                  reason="密码或安全输入框不支持听写")

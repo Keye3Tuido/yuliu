@@ -502,8 +502,13 @@ class DictationController(QObject):
                 return True
         self._focus_gap = None
         if not info.editable or info.secure:
-            self._abort("当前位置不可输入，已停止听写", "warn")
-            return False
+            # Focus can vanish briefly or land on a protected field mid-dictation.
+            # Pause writing instead of ending the session; resume at the new focus.
+            if not self._writes_blocked:
+                logger.info("focus_unavailable generation=%s secure=%s", self._generation, info.secure)
+                self.notice.emit("当前焦点暂不可写入，继续聆听；焦点恢复后继续输出。", "info")
+            self._writes_blocked = True
+            return True
         self.anchor_changed.emit(info.x, info.y, info.height)
         self._resolve_insert(info)
         if not self._replace_initial and not self._safe_insertion(info):
@@ -690,7 +695,9 @@ class DictationController(QObject):
             if info.selection is not None:
                 return False
             if target.append_only:
-                return info.append_only
+                # UIA may start reporting a collapsed caret index after the
+                # first write; append-only output is still valid and streams.
+                return info.append_only or info.collapsed
             if not (target.collapsed and info.collapsed):
                 return False
             if target.relative_caret and not info.relative_caret:
@@ -732,10 +739,13 @@ class DictationController(QObject):
                 info = self.input.get_caret()
         self._resolve_insert(info)
         if not self._matches_position(info, after_write=after_write):
+            target = self._target
             logger.info(
-                "position_check_failed generation=%s after_write=%s expected=%s selection=%s collapsed=%s blocked=%s character_index=%s",
+                "position_check_failed generation=%s after_write=%s expected=%s selection=%s collapsed=%s blocked=%s character_index=%s append_only=%s target_collapsed=%s target_append=%s target_index=%s target_selection=%s",
                 self._generation, after_write, self._expected, info.selection,
-                info.collapsed, info.selection_blocked, info.character_index,
+                info.collapsed, info.selection_blocked, info.character_index, info.append_only,
+                getattr(target, "collapsed", None), getattr(target, "append_only", None),
+                getattr(target, "character_index", None), getattr(target, "selection", None),
             )
             return False
         self._confirmed_caret = info

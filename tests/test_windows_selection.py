@@ -150,6 +150,17 @@ def test_password_field_skips_selection(editor):
     user.SendMessageTimeoutW.assert_not_called()
 
 
+@pytest.mark.parametrize("value", [None, "raise"])
+def test_unreadable_password_metadata_does_not_veto(editor, value):
+    backend, _, ctrl = editor
+    if value == "raise":
+        ctrl.GetPropertyValue = Mock(side_effect=RuntimeError("unavailable"))
+    else:
+        ctrl.GetPropertyValue = lambda key: None
+    info = backend.get_caret()
+    assert info.editable and not info.secure
+
+
 def test_focused_windows_ignores_uia_readonly_metadata(editor):
     backend, user, ctrl = editor
     ctrl.NativeWindowHandle = 0

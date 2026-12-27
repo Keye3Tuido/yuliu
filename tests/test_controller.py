@@ -189,12 +189,12 @@ def test_mac_same_field_survives_first_tick_refresh_and_write(env, mac_focus, ac
     assert controller._refresh_target()
 
 
-def test_mac_secure_focus_stops_before_insertion(env, mac_focus):
+def test_mac_secure_focus_pauses_without_ending_dictation(env, mac_focus):
     controller, inp, *_ = env
     start(controller)
     mac_focus.subrole = "AXSecureTextField"
     controller._on_asr_update(controller._generation, "不能写入", False)
-    assert controller.state == IDLE
+    assert controller.state == LISTENING
     assert inp.text == ""
 
 
@@ -336,8 +336,8 @@ def test_lost_probe_never_reanchors_during_refresh(env, monkeypatch):
     def unavailable():
         raise RuntimeError("lost selection")
     monkeypatch.setattr(inp, "get_caret", unavailable)
-    assert not c._refresh_target()
-    assert c.state == IDLE and inp.text == "已经输入"
+    assert c._refresh_target()
+    assert c.state == LISTENING and inp.text == "已经输入" and c._writes_blocked
 
 
 def test_editor_dropped_injected_text(env, monkeypatch):
@@ -357,7 +357,7 @@ def test_mac_identity_error_stops_without_writing(env, mac_focus, monkeypatch):
 
     monkeypatch.setattr(mac_focus.adapter._as, "CFEqual", unavailable)
     controller._on_asr_update(controller._generation, "不写入", False)
-    assert controller.state == IDLE and not inp.text
+    assert controller.state == LISTENING and not inp.text
 
 
 def test_start_types_partials_and_stop_finalizes(env):
@@ -607,7 +607,7 @@ def test_windows_caret_jump_without_click_is_not_stop(env):
     assert inp.text == "继续" and not capture.stopped
     inp.info = replace(inp.info, secure=True)
     c._on_asr_update(c._generation, "原来继续敏感", False)
-    assert c.state == IDLE and capture.stopped and inp.text == "继续"
+    assert c.state == LISTENING and not capture.stopped and inp.text == "继续"
 
 
 def test_windows_focus_settles_and_missing_position_does_not_abort(env, monkeypatch):
@@ -622,7 +622,7 @@ def test_windows_focus_settles_and_missing_position_does_not_abort(env, monkeypa
     assert not inp.text and not capture.stopped
     inp.info = CaretInfo(False, reason="只读")
     c._on_tick()
-    assert c.state == IDLE and capture.stopped
+    assert c.state == LISTENING and not capture.stopped and not inp.text
 
 
 def test_not_editable_does_not_open_microphone(env):
@@ -649,9 +649,10 @@ def test_focus_loss_freezes_text_without_waiting_for_ai(env):
     inp.same = False
     clock.advance(0.05)
     controller._on_tick()
-    assert controller.state == IDLE
+    assert controller.state == LISTENING
     assert inp.text == "我们明天在座项目汇报"  # no final rewrite, existing text remains
-    assert notices[-1][1] == "warn"
+    assert notices[-1][1] == "info"
+    assert "继续聆听" in notices[-1][0]
 
 
 def test_user_activity_keeps_audio_but_cannot_edit_previous_span(env):
@@ -986,6 +987,47 @@ def test_windows_without_range_provider_streams_while_focused(env, blocked):
     assert inp.type_calls == 2
 
 
+def test_focus_loss_mid_dictation_keeps_listening_and_resumes(env):
+    c, inp, _, _, clock, notices, *_ = env
+    start(c)
+    c._on_asr_update(c._generation, "第一段", False)
+    clock.advance(0.5)
+    c._on_tick()
+    assert inp.text == "第一段"
+    inp.info = CaretInfo(False, token="123:456:secure", secure=True, reason="密码或安全输入框不支持听写")
+    clock.advance(0.1)
+    c._on_tick()
+    assert c.state == LISTENING
+    assert any("继续聆听" in message for message, _ in notices)
+    inp.text = ""
+    inp.info = CaretInfo(True, 50, 60, 24, "789:999:qq", selection=None, append_only=True)
+    clock.advance(0.1)
+    c._on_tick()
+    assert c.state == LISTENING
+    c._on_asr_update(c._generation, "第一段第二段", False)
+    clock.advance(0.5)
+    c._on_tick()
+    assert inp.text == "第二段"
+
+
+def test_append_only_survives_uia_upgrade_to_character_index(env):
+    c, inp, _, _, clock, *_ = env
+    inp.info = replace(inp.info, selection=None, append_only=True)
+    start(c)
+    c._on_asr_update(c._generation, "部分结果", False)
+    clock.advance(0.5)
+    c._on_tick()
+    assert inp.text == "部分结果"
+    # UIA begins reporting a collapsed caret index after the first write.
+    inp.info = replace(inp.info, selection=None, collapsed=True, append_only=False,
+                       character_index=len(inp.text))
+    c._on_asr_update(c._generation, "部分结果继续", False)
+    clock.advance(0.5)
+    c._on_tick()
+    assert inp.text == "部分结果继续"
+    assert c.state == LISTENING
+
+
 def test_append_only_revision_never_backspaces(env):
     c, inp, _, _, clock, *_ = env
     inp.info = replace(inp.info, selection=None, append_only=True)
@@ -1122,7 +1164,7 @@ def test_windows_brief_focus_gap_does_not_stop_or_replay(env):
     c._on_tick()
     clock.advance(0.4)
     c._on_tick()
-    assert capture.stopped
+    assert not capture.stopped and c.state == LISTENING and c._writes_blocked
 
 
 def test_final_corrections_coalesce_into_one_write(env):
