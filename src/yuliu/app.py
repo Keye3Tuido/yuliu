@@ -478,8 +478,6 @@ class YuliuApp(QObject):
 
     def _speech_models(self):
         mode = self.config.asr_mode
-        if mode == "dual":
-            return ASR_MODEL, SENSE_MODEL
         return (SENSE_MODEL,) if mode == "sensevoice" else (ASR_MODEL,)
 
     def _refresh_asr_source(self) -> None:
@@ -836,7 +834,8 @@ class YuliuApp(QObject):
 
     # -- model card windows --------------------------------------------
     def open_model_window(self, kind: str) -> None:
-        if kind not in ("asr", "llm"):
+        if kind != "asr":
+            self.window.show_notice("文字校对模型和规则已固定，无需配置。", "info")
             return
         from .model_windows import ModelCardsWindow
         window = self._model_windows.get(kind)

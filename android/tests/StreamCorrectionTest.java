@@ -66,6 +66,35 @@ public final class StreamCorrectionTest {
         assert s.finish("新版。",()->false,p->{}).equals("新版。");
     }
 
+    private static void finalRevisionReusesCompletedTranslations() throws Exception {
+        List<String> seen=new ArrayList<>();
+        StreamCorrection s=new StreamCorrection(worker,x->{seen.add(x);return "["+x+"]";},true);
+        StringBuilder source=new StringBuilder("原句。");
+        for (int i=0;i<20;i++) source.append("第").append(i).append("句。");
+        String live=source.toString();
+        s.preview(live,0);
+        for (int i=0;i<=20;i++) { s.preview(live,350+i); drained(); }
+        String translated=s.preview(live,400);
+        assert seen.size()==21 && translated.endsWith("[第19句。]");
+        seen.clear();
+        String changed=live.replace("原句。","新句。").replace("第8句。","中间变化。")+"最后一字";
+        String result=s.finish(changed,()->false,p->{});
+        assert result.equals(translated.replace("原句。","新句。").replace("第8句。","中间变化。")+"[最后一字]") : result;
+        assert seen.equals(List.of("新句。","中间变化。","最后一字")) : seen;
+        StreamCorrection differentPrompt=new StreamCorrection(worker,x->"<"+x+">",true);
+        assert differentPrompt.finish("新句。",()->false,p->{}).equals("<新句。>");
+    }
+
+    private static void boundedReuse() {
+        List<String> seen=new ArrayList<>();
+        StringBuilder text=new StringBuilder();
+        for (int i=0;i<=256;i++) text.append("第").append(i).append("句。");
+        text.append("第256句。第0句。");
+        StreamCorrection s=new StreamCorrection(worker,x->{seen.add(x);return x;},false);
+        assert s.finish(text.toString(),()->false,p->{}).equals(text.toString());
+        assert seen.size()==258 && seen.get(257).equals("第0句。");
+    }
+
     private static void longInput() {
         String source=("测".repeat(63)+"😀甲 12.34 on Friday 中文 ").repeat(12);
         List<String> seen=new ArrayList<>(), snapshots=new ArrayList<>();
@@ -80,6 +109,12 @@ public final class StreamCorrectionTest {
     }
 
     private static void failureAndCancellation() throws Exception {
+        List<String> attempts=new ArrayList<>();
+        StreamCorrection retry=new StreamCorrection(worker,x->{
+            attempts.add(x); return attempts.size()==1 ? null : "已恢复";
+        },false);
+        assert retry.finish("失败。失败。",()->false,p->{}).equals("失败。已恢复");
+        assert attempts.size()==2 && retry.fallback;
         StreamCorrection s=new StreamCorrection(worker,x->{
             if (x.equals("失败。")) throw new TimeoutException();
             if (x.equals("无效。")) return "";
@@ -122,9 +157,65 @@ public final class StreamCorrectionTest {
         }
     }
 
+    private static void boundedTail() {
+        CountDownLatch never=new CountDownLatch(1);
+        StreamCorrection s=new StreamCorrection(worker,x->{ never.await(); return x; },false);
+        String text="这是完整原文。尾字保留。";
+        assert s.finish(text,()->false,p->{throw new AssertionError();},80).equals(text);
+        assert s.fallback && !s.busy();
+    }
+
+    private static void punctuationRevisionKeepsPrefix() throws Exception {
+        List<String> seen=new ArrayList<>();
+        StreamCorrection s=new StreamCorrection(worker,x->{seen.add(x);return x.replace("在座","在做");},false);
+        String live="我们今天在座讨论项目安排并且确认下一步要做的事情和负责的同事";
+        s.preview(live,0); s.preview(live,350); drained();
+        String before=s.preview(live,400);
+        assert before.contains("在做") && seen.size()==1 : seen;
+        seen.clear();
+        String finalText="我们今天在座，讨论项目安排。并且确认下一步要做的事情和负责的同事。下一句";
+        String result=s.finish(finalText,()->false,p->{});
+        assert seen.equals(List.of("下一句")) : seen;
+        assert result.equals(before+"。下一句") : result;
+    }
+
+    private static void changedWordsStillProcessOnlyChangedSuffix() throws Exception {
+        List<String> seen=new ArrayList<>();
+        StreamCorrection s=new StreamCorrection(worker,x->{seen.add(x);return x;},false);
+        StringBuilder b=new StringBuilder();
+        for(int i=0;i<20;i++) b.append("第").append(i).append("段。");
+        String a=b.toString();
+        s.preview(a,0); s.preview(a,350); drained();
+        for(int i=0;i<30;i++){s.preview(a,360+i);drained();}
+        String prefix=s.preview(a,400);
+        assert prefix.equals(a) && seen.size()==20 : seen;
+        seen.clear();
+        String changed=a.replace("第10段。","第十段内容。");
+        assert s.finish(changed,()->false,p->{}).equals(changed);
+        // Unchanged later sentences hit the per-session completed cache.
+        assert seen.equals(List.of("第十段内容。")) : seen;
+
+    }
+
+
+    private static void punctuationSeamsKeepOneStop() throws Exception {
+        List<String> seen=new ArrayList<>();
+        StreamCorrection s=new StreamCorrection(worker,x->{seen.add(x);return x.equals("你好")?"你好。":"，"+x;},false);
+        s.preview("你好",0); s.preview("你好",350); drained();
+        assert s.preview("你好",360).equals("你好。");
+        seen.clear();
+        String result=s.finish("你好，世界。",()->false,p->{});
+        assert result.equals("你好。世界。") : result;
+        assert seen.equals(List.of("，世界。")) : seen;
+    }
+
     public static void main(String[] args) throws Exception {
         try {
             pauseAndCorrection(); asyncAndOrdered(); invalidation(); longInput();
+            punctuationRevisionKeepsPrefix(); changedWordsStillProcessOnlyChangedSuffix();
+            punctuationSeamsKeepOneStop();
+            finalRevisionReusesCompletedTranslations(); boundedReuse();
+            boundedTail();
             failureAndCancellation(); sensePreview(); latePunctuation(); wholeHours();
             System.out.println("PASS: streaming correction + translation, pause, ordering, bounded segments, stale edits and cancellation");
         } finally { worker.shutdownNow(); }

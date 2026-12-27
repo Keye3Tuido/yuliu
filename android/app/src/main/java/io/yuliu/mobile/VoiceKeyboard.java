@@ -22,9 +22,10 @@ public final class VoiceKeyboard extends InputMethodService {
             }
             @Override public boolean compose(String text) { return current() && input.setComposingText(text, 1); }
             @Override public boolean submit(String text) { return current() && input.commitText(text, 1); }
-            @Override public boolean allowCopy() { return current() && Editors.allowCopy(info); }
+            @Override public boolean allowCaption() { return current() && Editors.allowCaption(info); }
+            @Override public void finishComposition() { if (current()) input.finishComposingText(); }
         }, Editors::lost, info.initialSelStart, info.initialSelEnd, true);
-        DictationService.editorChanged();
+        DictationService.editorChanged(session == null);
     }
 
     @Override public void onUpdateSelection(int oldStart, int oldEnd, int start, int end, int cs, int ce) {
@@ -36,7 +37,7 @@ public final class VoiceKeyboard extends InputMethodService {
         if (session != null) session.finish();
         session = null;
         super.onFinishInput();
-        DictationService.editorChanged();
+        DictationService.editorChanged(false);
     }
 
     @Override public View onCreateInputView() {

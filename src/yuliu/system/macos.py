@@ -131,30 +131,82 @@ class MacInput:
         except Exception:
             return None
 
-    def _caret_box(self, as_mod: Any, element: Any, selected: Any) -> tuple[float, float, float] | None:
-        """Use AXSelectedTextRange + AXBoundsForRange; return x, y, height."""
-        if selected is None:
-            return None
+    def _bounds_box(self, as_mod: Any, bounds: Any) -> tuple[float, float, float] | None:
         try:
-            result = as_mod.AXUIElementCopyParameterizedAttributeValue(
-                element, "AXBoundsForRange", selected, None
-            )
-            if not (isinstance(result, tuple) and len(result) == 2 and result[0] == 0):
-                return None
-            bounds = result[1]
             rect = self._typed_value(as_mod, bounds, "kAXValueCGRectType")
             if rect is None:
                 return None
             origin = getattr(rect, "origin", None)
             size = getattr(rect, "size", None)
             if origin is not None and size is not None:
-                return float(origin.x), float(origin.y), max(16.0, float(size.height))
-            # Some PyObjC versions return ((x, y), (w, h)).
-            if isinstance(rect, tuple) and len(rect) == 2:
+                x, y, h = origin.x, origin.y, size.height
+            elif isinstance(rect, tuple) and len(rect) == 2:
                 (x, y), (_w, h) = rect
+            else:
+                return None
+            if h > 0:
                 return float(x), float(y), max(16.0, float(h))
         except Exception:
+            pass
+        return None
+
+    def _caret_box(self, as_mod: Any, element: Any, selected: Any) -> tuple[float, float, float] | None:
+        """Range bounds when supported; otherwise query the caret text marker."""
+        if selected is None:
             return None
+        try:
+            result = as_mod.AXUIElementCopyParameterizedAttributeValue(
+                element, "AXBoundsForRange", selected, None
+            )
+            if isinstance(result, tuple) and len(result) == 2 and result[0] == 0:
+                box = self._bounds_box(as_mod, result[1])
+                if box is not None:
+                    return box
+            # Electron editors can return a zero rectangle here while their
+            # text marker API still supplies the live caret glyph rectangle.
+            marker = self._attr(as_mod, element, "AXSelectedTextMarkerRange")
+            if marker is not None:
+                result = as_mod.AXUIElementCopyParameterizedAttributeValue(
+                    element, "AXBoundsForTextMarkerRange", marker, None
+                )
+                if isinstance(result, tuple) and len(result) == 2 and result[0] == 0:
+                    return self._bounds_box(as_mod, result[1])
+        except Exception:
+            pass
+        return None
+
+    def _editor_anchor(self, ax, element, selected, selection):
+        pos = self._typed_value(ax, self._attr(ax, element, "AXPosition"), "kAXValueCGPointType")
+        size = self._typed_value(ax, self._attr(ax, element, "AXSize"), "kAXValueCGSizeType")
+        frame = None
+        if pos is not None and size is not None:
+            x, y = (pos.x, pos.y) if hasattr(pos, "x") else pos
+            w, h = (size.width, size.height) if hasattr(size, "width") else size
+            if 0 < w < 100000 and 0 < h < 100000:
+                frame = x, y, w, h
+
+        def valid(box):
+            if box is None:
+                return False
+            cx, cy, ch = box
+            if (cx == cy == 0) or not (0 < ch <= 256 and abs(cx) < 100000 and abs(cy) < 100000):
+                return False
+            return not frame or (x - 2 <= cx <= x + w + 2 and y - 2 <= cy <= y + h + 2)
+
+        box = self._caret_box(ax, element, selected)
+        if valid(box):
+            return box
+        # Some providers expose glyph bounds but no empty-range bounds.
+        if selection and selection[0] == selection[1] and selection[0] > 0:
+            try:
+                previous = ax.AXValueCreate(ax.kAXValueCFRangeType, (selection[0] - 1, 1))
+                box = self._caret_box(ax, element, previous)
+                if valid(box):
+                    return box
+            except Exception:
+                pass
+        if frame:
+            return x + min(8, w / 2), y + max(0, h - 24), min(24, h)
         return None
 
     def _focused_element(self, as_mod: Any) -> Any:
@@ -213,22 +265,18 @@ class MacInput:
                 if ranges is not None and len(ranges) == 1:
                     selected = ranges[0]
             selection = self._selection(as_mod, element, selected)
-            box = self._caret_box(as_mod, element, selected)
+            length = self._attr(as_mod, element, "AXNumberOfCharacters")
+            box = self._editor_anchor(as_mod, element, selected, selection)
             if box is None:
-                # Best-effort visual anchor if bounds are unavailable.
-                pos = self._typed_value(as_mod, self._attr(as_mod, element, "AXPosition"), "kAXValueCGPointType")
-                size = self._typed_value(as_mod, self._attr(as_mod, element, "AXSize"), "kAXValueCGSizeType")
-                if pos is not None and size is not None:
-                    box = (float(pos.x) + float(size.width) - 16.0, float(pos.y) + 12.0, 24.0)
-                else:
-                    try:
-                        loc = self._quartz.CGEventGetLocation(self._quartz.CGEventCreate(None))
-                        box = (float(loc.x) + 16.0, float(loc.y) + 16.0, 24.0)
-                    except Exception:
-                        box = (120.0, 120.0, 24.0)
+                try:
+                    loc = self._quartz.CGEventGetLocation(self._quartz.CGEventCreate(None))
+                    box = (float(loc.x) + 16.0, float(loc.y) + 16.0, 24.0)
+                except Exception:
+                    box = (120.0, 120.0, 24.0)
             x, y, height = box
             return CaretInfo(True, x=int(round(x)), y=int(round(y)), height=int(round(height)),
-                             token=token, control=str(role), selection=selection)
+                             token=token, control=str(role), selection=selection,
+                             text_length=int(length) if isinstance(length, int) and length >= 0 else None)
         except Exception as exc:
             return CaretInfo(False, reason=f"读取输入焦点失败（{type(exc).__name__}）")
 
@@ -250,7 +298,21 @@ class MacInput:
         if not text:
             return
         try:
-            self._controller().type(text)
+            ax, element = self._as, self._focus_element
+            if element is not None and not ax.CFEqual(element, self._focused_element(ax)):
+                raise InputError("输入目标已变化")
+            # Post actual Unicode for every editor. AXSelectedText may claim
+            # success without changing an Electron document. CGEvent Unicode
+            # also keeps ASCII text literal instead of feeding the active IME.
+            q = self._quartz
+            for offset in range(0, len(text), 10):
+                part = text[offset:offset + 10]
+                units = len(part.encode("utf-16-le")) // 2
+                for down in (True, False):
+                    event = q.CGEventCreateKeyboardEvent(None, 0, down)
+                    q.CGEventSetFlags(event, 0)
+                    q.CGEventKeyboardSetUnicodeString(event, units, part)
+                    q.CGEventPost(q.kCGHIDEventTap, event)
             time.sleep(0.008)
         except Exception as exc:
             raise InputError(f"无法合成文字输入：{type(exc).__name__}") from exc

@@ -18,12 +18,7 @@ final class ModelCardSettings {
 
     ModelCardSettings(String description, Mode mode, String language, String custom) {
         this.description=validDescription(description) ? description : "";
-        this.custom=Proofread.validPrompt(custom) ? custom : "";
-        boolean valid=Proofread.validTranslationTarget(language);
-        this.language=valid ? language : DEFAULT_LANGUAGE;
-        if ((mode==Mode.TRANSLATE && !valid) || (mode==Mode.CUSTOM && Proofread.blankPrompt(this.custom)))
-            this.mode=Mode.ORIGINAL;
-        else this.mode=mode;
+        this.custom=""; this.language=DEFAULT_LANGUAGE; this.mode=Mode.ORIGINAL;
     }
 
     static boolean validDescription(String text) {
@@ -57,8 +52,8 @@ final class ModelCardSettings {
     }
 
     String cleanup() {
-        return mode==Mode.CONCISE ? Proofread.DEFAULT_PROMPT : mode==Mode.CUSTOM ? custom : "";
+        return "";
     }
 
-    String translation() { return mode==Mode.TRANSLATE ? language : ""; }
+    String translation() { return ""; }
 }

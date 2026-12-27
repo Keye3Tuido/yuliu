@@ -42,6 +42,7 @@ if __name__ == "__main__":
         signals.anchor_changed.emit(x, 115, 18)
         app.processEvents()
         assert panel.isVisible() and app.focusWidget() is editor
+    assert (panel.x(), panel.y()) == (127, 143)
     signals.state_changed.emit("finalizing")
     app.processEvents()
     assert app.focusWidget() is editor

@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from yuliu.config import AppConfig, ConfigStore, DEFAULT_CLEANUP_PROMPT, MAX_CLEANUP_PROMPT_CHARS, active_cleanup
+from yuliu.config import AppConfig, ConfigStore, MAX_CLEANUP_PROMPT_CHARS, active_cleanup
 from yuliu.model_cards import active_card, apply_card, default_card, default_download_url, sensevoice_card
 
 
@@ -62,97 +62,46 @@ def test_save_is_atomic_and_leaves_no_temp(tmp_path):
     assert not list(p.parent.glob("*.tmp"))
 
 
-def test_load_old_prompt_only_for_previously_active_card(tmp_path):
+def test_builtin_models_are_hardcoded_and_old_model_settings_are_cleared(tmp_path):
     store = ConfigStore(tmp_path / "preferences.json")
-    old = {"cleanup_enabled": True, "cleanup_prompt": "整理段落。\nKeep names.",
-           "llm_source": "service", "external_llm_url": "http://127.0.0.1:9812/v1"}
-    cfg = AppConfig.from_dict(old)
-    service = active_card("llm", cfg)
-    assert service["cleanup_mode"] == "custom"
-    assert active_cleanup(cfg) == (old["cleanup_prompt"], "")
-    cfg = apply_card("llm", cfg, default_card("llm", cfg))
-    assert active_cleanup(cfg) == ("", "")
-    store.save(cfg)
-    restored = store.load()
-    assert active_cleanup(restored) == ("", "")
-    assert active_cleanup(apply_card("llm", restored, service)) == (old["cleanup_prompt"], "")
-    assert active_cleanup(AppConfig.from_dict({"cleanup_enabled": True})) == (DEFAULT_CLEANUP_PROMPT, "")
-    disabled = AppConfig.from_dict({"cleanup_prompt": "保留我的设置"})
-    assert active_cleanup(disabled) == ("", "")
-    assert active_card("llm", disabled)["cleanup_prompt"] == "保留我的设置"
+    raw = AppConfig.from_dict({
+        "asr_mode": "dual", "asr_source": "service", "asr_service_url": "https://asr.invalid/v1",
+        "llm_source": "service", "external_llm_url": "https://llm.invalid/v1",
+        "asr_cards": [{"id": "x", "origin": "service", "url": "https://asr.invalid/v1"}],
+        "llm_cards": [{"id": "y", "origin": "service", "url": "https://llm.invalid/v1"}],
+        "asr_default_settings": {"description": "custom"},
+        "llm_default_settings": {"cleanup_mode": "custom", "cleanup_prompt": "改写全部"},
+        "sensevoice_settings": {"description": "旧说明"}, "cleanup_enabled": True,
+        "cleanup_prompt": "保留我的设置", "microphone": 7, "autostart": True,
+    })
+    fixed = raw.with_builtin_models()
+    assert fixed.asr_source == fixed.llm_source == "local"
+    assert fixed.asr_mode == "default" and fixed.asr_card_id == fixed.llm_card_id == "default"
+    assert fixed.asr_model_path == fixed.llm_model_path == ""
+    assert fixed.asr_cards == fixed.llm_cards == []
+    assert fixed.asr_default_settings == fixed.llm_default_settings == fixed.sensevoice_settings == {}
+    assert not fixed.cleanup_enabled and fixed.cleanup_prompt == "" and fixed.external_llm_url == ""
+    assert fixed.microphone == 7 and fixed.autostart is True  # unrelated UI/hotkey prefs survive
+    assert active_cleanup(fixed) == ("", "")
+    store.save(fixed)
+    saved = store.load()
+    assert saved == fixed and saved.with_builtin_models() == saved
+    assert active_card("llm", saved)["id"] == "default" and active_card("llm", saved)["built_in"]
+    assert default_card("asr", saved)["description"] != "custom"
 
 
-def test_virtual_default_card_persists_without_permitting_source_overrides(tmp_path):
-    cfg = AppConfig.from_dict({"llm_default_settings": {
-        "description": "文本专用", "cleanup_mode": "translate", "translation_target": "zh-CN",
-        "origin": "service", "path": "/tmp/test", "url": "http://example.invalid",
-        "cleanup_prompt": "旧提示词"}, "asr_default_settings": {"description": "普通话"}})
-    store = ConfigStore(tmp_path / "preferences.json")
-    store.save(cfg)
-    cfg = store.load()
-    assert cfg.asr_cards == cfg.llm_cards == []
-    assert active_card("asr", cfg)["description"] == "普通话"
-    card = active_card("llm", cfg)
-    assert card["built_in"] and card["origin"] == "local" and not card["path"] and not card["url"]
-    assert card["description"] == "文本专用" and card["cleanup_prompt"] == "旧提示词"
-    assert active_cleanup(cfg) == ("", "zh-CN")
-    cfg.correction_enabled = False
-    assert active_cleanup(cfg) == ("", "")
-
-
-def test_builtin_selection_archives_legacy_models_and_ignores_custom_downloads(tmp_path):
-    store = ConfigStore(tmp_path / "models.json")
-    for legacy in (
-        {"asr_model_path": "/custom/asr", "llm_model_path": "/custom/llm.gguf"},
-        {"asr_download_url": "https://old.invalid/asr/", "llm_download_url": "https://old.invalid/model.gguf"},
-        {"asr_source": "service", "asr_service_url": "https://old.invalid/asr",
-         "external_llm_url": "https://old.invalid/v1"},
-    ):
-        cfg = AppConfig.from_dict({**legacy, "llm_default_settings": {
-            "cleanup_mode": "translate", "translation_target": "日语", "source": "untrusted"}})
-        assert cfg.asr_cards and cfg.llm_cards
-        local = cfg.with_builtin_models()
-        assert local.asr_source == local.llm_source == "local"
-        assert local.asr_model_path == local.llm_model_path == ""
-        assert local.asr_download_url == default_download_url("asr")
-        assert local.llm_download_url == default_download_url("llm")
-        assert active_cleanup(local) == ("", "日语")
-        assert "untrusted" not in active_card("llm", local)["source"]
-        store.save(local)
-        saved = store.load()
-        assert saved.asr_card_id == saved.llm_card_id == "default"
-        assert saved.asr_cards == cfg.asr_cards and saved.llm_cards == cfg.llm_cards
-        assert active_card("llm", cfg)["id"] != "default"  # Conversion is non-mutating.
-        assert saved.with_builtin_models() == saved
-
-
-def test_speech_modes_and_independent_notes_survive_builtin_selection(tmp_path):
-    store = ConfigStore(tmp_path / "speech.json")
-    for mode in ("default", "sensevoice", "dual"):
-        cfg = AppConfig.from_dict({
-            "asr_mode": mode, "asr_source": "service", "asr_service_url": "https://old.invalid",
-            "asr_default_settings": {"description": "实时"},
-            "sensevoice_settings": {"description": "整句", "source": "untrusted", "origin": "service"},
-            "llm_default_settings": {"cleanup_mode": "translate", "translation_target": "日语"},
-        }).with_builtin_models()
-        store.save(cfg)
-        saved = store.load().with_builtin_models()
-        assert saved.asr_mode == mode and saved.asr_card_id == "default"
-        assert saved.asr_source == "local" and saved.asr_cards[0]["origin"] == "service"
-        assert saved.sensevoice_settings == {"description": "整句"}
-        sense = sensevoice_card(saved)
-        assert sense["id"] == "sensevoice" and sense["description"] == "整句"
-        assert sense["built_in"] and sense["origin"] == "local" and "FunAudioLLM" in sense["source"]
-        assert default_card("asr", saved)["description"] == "实时"
-        assert active_cleanup(saved) == ("", "日语")
-
-
-def test_new_legacy_and_invalid_modes_default_to_x_asr():
+def test_prompt_modes_or_invalid_values_cannot_change_runtime_behavior():
+    for raw in ({}, {"cleanup_enabled": True}, {"llm_default_settings": {"cleanup_mode": "concise"}},
+                {"llm_default_settings": {"cleanup_mode": "translate", "translation_target": "日语"}},
+                {"llm_default_settings": {"cleanup_mode": "custom", "cleanup_prompt": "改写全部"}},
+                {"asr_mode": "dual", "asr_card_id": "sensevoice"}):
+        cfg = AppConfig.from_dict(raw).with_builtin_models()
+        assert active_cleanup(cfg) == ("", "") and cfg.asr_mode == "default"
+        assert not cfg.cleanup_enabled and not cfg.cleanup_prompt and not cfg.llm_default_settings
     assert AppConfig().asr_mode == "default" and AppConfig().correction_enabled
     legacy = AppConfig.from_dict({"asr_card_id": "default", "correction_enabled": False}).with_builtin_models()
     assert legacy.asr_mode == "default" and not legacy.correction_enabled
-    for invalid in (None, [], "custom", "service", 1):
-        cfg = AppConfig.from_dict({"asr_mode": invalid, "asr_card_id": "sensevoice",
-                                   "sensevoice_settings": "invalid"}).with_builtin_models()
+    for bad in (None, [], "custom", "service", 1):
+        cfg = AppConfig.from_dict({"asr_mode": bad, "sensevoice_settings": "invalid"}).with_builtin_models()
         assert cfg.asr_mode == "default" and cfg.sensevoice_settings == {}
         assert all(lang in sensevoice_card(cfg)["description"] for lang in ("粤语", "日语", "韩语"))

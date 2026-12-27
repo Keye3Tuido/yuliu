@@ -49,7 +49,7 @@ public final class DirectInput extends AccessibilityService {
                         return getCurrentInputStarted() && Editors.writable(DirectInput.this, info, getCurrentInputEditorInfo())
                                 ? getCurrentInputConnection() : null;
                     }
-                    @Override public boolean allowCopy() { return current() != null && Editors.allowCopy(info); }
+                    @Override public boolean allowCaption() { return current() != null && Editors.allowCaption(info); }
                     @Override public boolean submit(String text) {
                         AccessibilityInputConnection input = current();
                         if (input == null) return false;
@@ -63,7 +63,7 @@ public final class DirectInput extends AccessibilityService {
                         return true;
                     }
                 }, Editors::lost, info.initialSelStart, info.initialSelEnd, false);
-                DictationService.editorChanged();
+                DictationService.editorChanged(session == null);
             }
 
             @Override public void onUpdateSelection(int oldStart, int oldEnd, int start, int end, int cs, int ce) {
@@ -81,7 +81,7 @@ public final class DirectInput extends AccessibilityService {
     private void leave() {
         if (session != null) session.finish();
         session = null;
-        DictationService.editorChanged();
+        DictationService.editorChanged(false);
     }
     @Override public boolean onUnbind(Intent intent) {
         leave(); connected = false;

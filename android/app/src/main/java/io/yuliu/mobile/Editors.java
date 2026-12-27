@@ -19,7 +19,7 @@ final class Editors {
                 && !DictationService.active.locked();
     }
 
-    static boolean allowCopy(EditorInfo info) {
+    static boolean allowCaption(EditorInfo info) {
         return allowed(info) && (info.imeOptions & EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) == 0
                 && (info.inputType & InputType.TYPE_MASK_CLASS) == InputType.TYPE_CLASS_TEXT;
     }

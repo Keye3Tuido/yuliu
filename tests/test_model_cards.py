@@ -112,7 +112,7 @@ def test_descriptions_on_all_card_types_and_templates_on_llm_only():
         assert not {"cleanup_mode", "translation_target", "cleanup_prompt"}.intersection(asr)
         llm = normalize_card("llm", raw)
         cfg = apply_card("llm", AppConfig(llm_cards=[llm]), llm)
-        assert active_cleanup(AppConfig.from_dict(cfg.to_dict())) == ("", "Português")
+        assert active_cleanup(AppConfig.from_dict(cfg.to_dict())) == ("", "")
         assert llm["description"] == raw["description"] and llm["cleanup_prompt"] == raw["cleanup_prompt"]
 
 

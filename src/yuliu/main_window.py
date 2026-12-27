@@ -265,7 +265,7 @@ class MainWindow(QMainWindow):
         chips.addWidget(toggle_chip, 1)
         chips.addWidget(hold_chip, 1)
         col.addLayout(chips)
-        note = _label("只有当麦克风可用且焦点位于可编辑输入框时才会开始；离开焦点会自动结束。", "tiny", wrap=True)
+        note = _label("在可编辑输入框内开始听写。移动光标或切换可写输入框时继续录音。", "tiny", wrap=True)
         col.addWidget(note)
         row.addLayout(col, 1)
         hero_box.addLayout(row)
@@ -357,7 +357,7 @@ class MainWindow(QMainWindow):
     # -- models page -----------------------------------------------------
     def _build_models_page(self) -> QScrollArea:
         scroll, box = self._new_scroll_page()
-        self._page_header(box, "模型与修正", "语音识别和文字修正均在本机运行。打开模型窗口可切换内置识别模型、选择整理模板。")
+        self._page_header(box, "模型", "语音识别可在 X-ASR 与 SenseVoiceSmall 中二选一；文字校对使用固定的随包模型。")
 
         asr_card, asr_box = self._card()
         top = _hbox(spacing=12)
@@ -384,7 +384,7 @@ class MainWindow(QMainWindow):
         self.asr_action.setCursor(Qt.CursorShape.PointingHandCursor)
         self.asr_action.clicked.connect(self.asr_action_requested.emit)
         asr_buttons.addWidget(self.asr_action)
-        self.open_asr_models_button = QPushButton("打开识别模型窗口")
+        self.open_asr_models_button = QPushButton("选择语音识别模型")
         self.open_asr_models_button.setObjectName("secondaryButton")
         self.open_asr_models_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.open_asr_models_button.clicked.connect(self.open_asr_models_requested.emit)
@@ -397,7 +397,7 @@ class MainWindow(QMainWindow):
         top = _hbox(spacing=12)
         info = _vbox(spacing=5)
         info.addWidget(_label("本地纠错模型", "cardTitle"))
-        info.addWidget(_label("Qwen3.5 0.8B · 校对、整理或翻译识别结果", "muted", wrap=True))
+        info.addWidget(_label("Qwen3.5 0.8B · 固定校对模型", "muted", wrap=True))
         info.addWidget(_label(MODEL_SOURCES["llm"], "tiny", wrap=True))
         top.addLayout(info, 1)
         self.llm_badge = QLabel()
@@ -420,6 +420,7 @@ class MainWindow(QMainWindow):
         self.open_llm_models_button.setObjectName("secondaryButton")
         self.open_llm_models_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.open_llm_models_button.clicked.connect(self.open_llm_models_requested.emit)
+        self.open_llm_models_button.hide()
         llm_buttons.addWidget(self.open_llm_models_button)
         llm_buttons.addStretch(1)
         llm_box.addLayout(llm_buttons)
@@ -429,9 +430,9 @@ class MainWindow(QMainWindow):
         guide_box.addWidget(_label("卡片怎样用", "sectionTitle"))
         guide = QLabel(
             "<div style='line-height:165%'>"
-            "• 默认使用 X-ASR 和 Qwen，识别模型可单独或同时启用。<br>"
-            "• 在纠错卡片中选择原样输出、精简口语、翻译或自定义提示词。<br>"
-            "• 原样输出仍会进行基础纠错。只想要识别原文，请在设置中关闭本地 AI 修正。"
+            "• 语音识别在 X-ASR 与 SenseVoiceSmall 中二选一，不能同时启用。<br>"
+            "• 文字校对固定使用随包 Qwen，只做错字、漏词、重复词和标点校对。<br>"
+            "• 不提供文字模型配置、整理模板、翻译或自定义提示词。"
             "</div>"
         )
         guide.setObjectName("muted")
@@ -580,7 +581,7 @@ class MainWindow(QMainWindow):
         corr_box.addWidget(self.settings_asr_mode)
         self.correction_check = QCheckBox("启用本地 AI 修正")
         corr_box.addWidget(self.correction_check)
-        corr_box.addWidget(_label("在“模型与修正”页打开本地纠错窗口，点击“配置”选择整理模板。", "tiny", wrap=True))
+        corr_box.addWidget(_label("固定使用随包模型进行校对，不提供模型或提示词配置。", "tiny", wrap=True))
         box.addWidget(corr_card)
 
         save_row = _hbox(spacing=12)
@@ -678,6 +679,11 @@ class MainWindow(QMainWindow):
 
     def set_state(self, state: str) -> None:
         self._state = state
+        if self.notice_label.text().startswith(("正在聆听。", "正在收尾。")):
+            if state == "finalizing":
+                self.show_notice("正在收尾。正在完成最后的语音识别。")
+            elif state == "idle":
+                self.show_notice("听写已结束，随时可以再次开始。", "success")
         if state == "listening":
             set_inline_status(self.state_pill, "● 正在聆听", "info")
             self.state_title.setText("正在聆听…")
@@ -916,7 +922,7 @@ class MainWindow(QMainWindow):
         }[cfg.asr_mode]
         self.home_asr_mode.setText(mode)
         self.asr_mode_label.setText(f"当前：{mode} · {human_bytes(size)} · {detail}")
-        self.settings_asr_mode.setText(f"识别模式：{mode}。可在“模型与修正”页打开识别模型窗口切换。")
+        self.settings_asr_mode.setText(f"识别模式：{mode}。可在模型页切换 X-ASR 或 SenseVoiceSmall。")
 
     def _apply_config_to_ui(self, cfg: AppConfig) -> None:
         self.set_model_config(cfg)

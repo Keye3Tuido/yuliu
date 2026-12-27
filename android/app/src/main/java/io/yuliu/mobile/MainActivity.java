@@ -258,7 +258,7 @@ public final class MainActivity extends Activity {
 
     private ModelLibrary library;
     private void models(LinearLayout page) {
-        text(page,"默认使用 X-ASR 实时听写，Qwen 在本机修正。",14,MUTED,false,6);
+        text(page,"语音识别二选一；文字校对模型固定。",14,MUTED,false,6);
         text(page,library.traffic(),14,ACCENT,true,8);
         if (live()) add(page,action(this,"关闭待命后配置模型",v->stopService(new Intent(this,DictationService.class))),10,false);
         for (String kind : new String[]{ModelLibrary.ASR,ModelLibrary.FIX}) {
@@ -269,9 +269,8 @@ public final class MainActivity extends Activity {
             text(card,"当前 · "+library.title(kind),15,ACCENT,true,10);
             boolean dual=speech && library.dual();
             if (speech) {
-                text(card,"需要粤语、日语或韩语时可选 SenseVoiceSmall。双开会增加内存占用和收尾时间。",13,MUTED,false,7);
-                if (!dual) add(card,action(this,"同时启用两张内置卡",v->choose(library::selectDual)),10,false);
-            } else text(card,"本机修正常开。修正失败时保留识别原文。",13,MUTED,false,7);
+                text(card,"语音识别可在 X-ASR 与 SenseVoiceSmall 中选一个。",13,MUTED,false,7);
+            } else text(card,"文字校对模型固定，不提供模型或提示词配置。",13,MUTED,false,7);
             for (String id : library.ids(kind)) {
                 boolean ready=library.ready(kind,id);
                 boolean sense=ModelLibrary.SENSE.equals(id);
@@ -285,12 +284,12 @@ public final class MainActivity extends Activity {
                         : speech ? "Gilgamesh-J/X-ASR · lorneluo 发布的 sherpa-onnx INT8 版"
                         : "Qwen/Qwen3.5-0.8B · bartowski/Qwen_Qwen3.5-0.8B-GGUF（Q4_K_M）";
                 text(item,"模型来源 · "+source,13,MUTED,false,6);
-                String info=sense ? "约 240 MB · 内置 · 不支持流式输出" : speech ? "169 MB · 内置 · 实时识别"
+                String info=sense ? "约 240 MB · 内置 · 支持五种语言 · 长语音分段识别" : speech ? "169 MB · 内置 · 支持实时连续输入"
                         : "580 MB · 内置 · "+(ready?"已解压":"无需联网，启用需约 580 MB 空间");
-                String role=!selected ? "" : !dual ? "已选用 · " : sense ? "双开复核 · " : "双开主识别 · ";
+                String role=!selected ? "" : "已选用 · ";
                 text(item,role+info,13,selected?ACCENT:MUTED,selected,6);
                 cardDetails(item,kind,id);
-                if (speech && (!selected || dual)) {
+                if (speech && !selected) {
                     add(item,action(this,"仅用此模型",v->choose(()->library.select(kind,id))),10,false);
                 } else if (!speech && !ready) {
                     LinearLayout row=box(true); add(item,row,10,false);
@@ -303,15 +302,12 @@ public final class MainActivity extends Activity {
     private void cardDetails(LinearLayout item,String kind,String id) {
         boolean speech=ModelLibrary.ASR.equals(kind);
         String builtIn=speech && ModelLibrary.SENSE.equals(id)
-                ? "除普通话和英语外，还支持粤语、日语和韩语。单独使用时，长语音分段显示，结束后补齐尾句。"
+                ? "支持语言：普通话、英语、粤语、日语、韩语 · 长语音分段识别"
                 : speech
-                ? "识别中文（普通话）和英语，不保证识别粤语、日语或韩语。"
-                : "Qwen3.5 0.8B · 本机纠错与整理。";
-        text(item,builtIn,13,MUTED,false,6);
+                ? "支持语言：普通话、英语 · 流式输入：实时连续识别"
+                : "Qwen3.5 0.8B · 固定校对：错字、漏词、重复词和标点。";
+        text(item,builtIn,13,ACCENT,true,6);
         if (speech) return;
-        ModelCardSettings saved=library.settings(kind,id);
-        text(item,"当前 · "+saved.mode.label+(saved.translation().isEmpty()?"":" → "+saved.language),13,ACCENT,true,6);
-        add(item,action(this,"选择整理模板或自定义提示词",v->editPrompt()),10,false);
     }
 
     private EditText multiline(LinearLayout form,String title,String value,int rows) {

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import sys
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any
 
@@ -13,12 +13,6 @@ from .model_cards import (
 )
 from .models import default_asr_download_url, default_llm_download_url
 
-
-DEFAULT_CLEANUP_PROMPT = (
-    "精简口语：删掉不承载信息的语气词、口头禅和过渡词，例如「嗯」「呃」「那个」「就是说」"
-    "以及英文的 um、uh、you know。仅在它们是停顿或填充词时删除。"
-    "保留表达顺序的「然后」、转折的「但是」和因果的「所以」，以及其他有实际含义的词。"
-)
 
 
 def default_toggle_shortcut() -> str:
@@ -71,9 +65,15 @@ class AppConfig:
         return values
 
     def with_builtin_models(self) -> "AppConfig":
-        """Pin desktop inference and downloads without discarding dormant cards."""
-        cfg = apply_card("asr", self, default_card("asr"))
-        return apply_card("llm", cfg, default_card("llm"))
+        """Force the bundled models and original proofreader; keep only UI/hotkey preferences."""
+        mode = self.asr_mode if self.asr_mode in ASR_MODES else "default"
+        return replace(self, asr_mode=mode, asr_source="local", asr_model_path="", asr_service_url="",
+                       asr_service_model="whisper-1", asr_download_url=default_asr_download_url(),
+                       asr_cards=[], asr_default_settings={}, asr_card_id="default",
+                       sensevoice_settings={}, llm_source="local", llm_model_path="",
+                       llm_service_model="yuliu-local", llm_download_url=default_llm_download_url(),
+                       llm_cards=[], llm_default_settings={}, llm_card_id="default",
+                       external_llm_url="", cleanup_enabled=False, cleanup_prompt="")
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any] | None) -> "AppConfig":
@@ -158,7 +158,7 @@ class AppConfig:
             if cfg.llm_card_id != "default":
                 settings = active_card("llm", cfg)
             settings.update(cleanup_mode="raw" if not cfg.cleanup_enabled else (
-                "custom" if cfg.cleanup_prompt else "concise"), cleanup_prompt=cfg.cleanup_prompt)
+                "custom" if cfg.cleanup_prompt else "raw"), cleanup_prompt=cfg.cleanup_prompt)
         cfg.asr_num_threads = max(1, min(8, cfg.asr_num_threads))
         cfg.stable_hold_ms = max(80, min(800, cfg.stable_hold_ms))
         cfg.min_correction_chars = max(2, min(80, cfg.min_correction_chars))
@@ -168,20 +168,9 @@ class AppConfig:
 
 
 def active_cleanup(cfg: AppConfig) -> tuple[str, str]:
-    """Choose a single final-pass instruction for the active correction card."""
-    if not cfg.correction_enabled:
-        return "", ""
-    card = active_card("llm", cfg)
-    mode = card.get("cleanup_mode")
-    if not cfg.llm_default_settings and cfg.cleanup_enabled:  # Direct legacy AppConfig, before migration.
-        return cfg.cleanup_prompt or DEFAULT_CLEANUP_PROMPT, ""
-    if mode == "concise":
-        return DEFAULT_CLEANUP_PROMPT, ""
-    if mode == "custom":
-        return card.get("cleanup_prompt", ""), ""
-    if mode == "translate" and valid_translation_target(card.get("translation_target")):
-        return "", card["translation_target"]
+    """Bundled correction always uses its fixed prompt. No user prompt or output mode."""
     return "", ""
+
 
 
 class ConfigStore:

@@ -86,6 +86,8 @@
 
 - 快路径 `normalize_fragment()` 立即运行，只做确定性排版：去掉汉字之间和中文标点后的空格；清理句首/停顿处“嗯/呃/额”等填充词；合并有限的常见重复词（我们、这个、就是、我我…）；合并重复标点。它不猜同音字、不改写措辞。
 - 每次请求最多 64 个原文字符，优先按标点切分，超长不可拆分的标识符原样保留。普通纠错到达字数阈值或短暂停顿后提交，翻译优先等整句，连续长句留出尾部。停止后逐段处理剩余文本。不同模式分别使用纠错、整理、翻译提示词，不发送前文。
+
+桌面端普通听写固定使用初版简短校对提示词和原始单样本请求，不发送静态 few-shot 示例、整理或翻译要求。模型及提示词配置已移除，旧配置在启动时清零；只保留快捷键、麦克风、自启等非模型偏好。
 - 同一时刻只有一次模型请求。返回后由 `TranscriptState.accept_correction()` 校验 id、generation、范围、原文；过期或原文已变化的请求无操作。
 - 每段单独计时，普通实时纠错默认 2.2 秒，整理、翻译和收尾默认 4.5 秒；失败段保留原文。
 - 模型/服务不可用连续两次后，本会话停用模型路径，转为只做快路径。
@@ -106,7 +108,15 @@
 
 ### 4.1 会话所有权
 
-`_inserted` 记录本次听写写入的文本。控制器使用起始 UTF-16 光标偏移和当前预期位置，不把移动后的光标重新认作本段起点。每次修订前核对控件身份与折叠选区，逐次退格后和文字注入后复核位置。`compute_edit` 只规划本段后缀；位置不符时停止，不尝试额外撤回。
+`_inserted` 只记录当前可回改段。Windows 和 macOS 聆听期间按可编辑性判断是否继续录音；键鼠操作、位置或控件变化只切断旧段回改。切段冻结旧预览、隔离异步修正，累计识别结果扣除旧段前缀后再写入；跨段前缀发生改写时不重放不确定的文本。选区不明确时仅预览，恢复后从新段继续。
+
+桌面在等待最终识别时继续推进稳定片段。基础纠错共用从最终识别到达时起算的收尾预算（常规和终稿超时取较小值），不截断 ASR 尾音；预算耗尽保留未修正原文。翻译和整理仍分段处理。基础纠错在停止后合并中间写入，只在完成时更新一次目标。日志按毫秒记录停止到识别终稿、终稿到最后一次提交前、收尾注入用时，不写正文。安卓普通纠错的全部剩余片段共用 2.2 秒，超时保留原文，翻译和整理仍逐段完成。
+
+桌面和安卓只在本次识别流内复用成功片段，分别限制为 64、256 条。桌面还匹配上下文和请求阶段；安卓模型每段独立推理。已复用的内容仍按当前接缝处理标点和空格。
+
+安卓流式纠正在终稿只改动标点或空格时按非标点内容对齐，保留已整理的完整前缀，只发送新增尾段；同一会话中未变化且未超过 256 条缓存的分片直接复用。真正的字词改动仍从首个受影响分片起回退，后续上下文可能需重算。拼接时折叠连续重复的中文标点，去掉句末后多余的逗号，并用句号等替换悬空的逗号，避免逐段整理后出现标点叠加。
+
+每次修订前核对控件身份与折叠选区，逐次退格后和文字注入后复核位置。`compute_edit` 只规划本段后缀；位置不符时停止本次写入，不尝试额外撤回。 macOS 写入后若同一控件仍报告写入前的折叠位置，最多用 60 毫秒重读，不重发按键或文本。跨输入框的英文预览保留识别分隔空格，新框不补前导空格。 录音中 Mac 写入未确认时，不立即把未写入的词计入旧段。后续快照若确认达到预期位置则续写；若同一控件的选区和可读字符数均保持原值且无人工操作，则从已确认前缀重新计算一次差异。
 
 用户的原有文字、光标之前的内容、剪贴板都属于用户，不读取、不改写。会话结束/中止后 `_frozen=True`，不再写入；迟到的 worker 结果因 generation 不匹配被忽略。
 
@@ -118,15 +128,15 @@
 - 前台窗口、线程焦点与 caret 句柄由 `GetForegroundWindow` / `GetGUIThreadInfo` 快速获取，用于每 80 ms 的 `still_same()` 廉价校验。
 - 启动前和约每 320 ms 用 `uiautomation` 的 `GetFocusedControl()` 检查：ControlType 为 Edit/Document/ComboBox、IsEnabled、HasKeyboardFocus、ValueIsReadOnly 不为 True、IsPassword 为 False。不报告只读属性时仅视为未知，不直接拒绝，但明确报告只读或密码时会拒绝。
 - Caret 位置来自 UIA TextPattern 选中范围的最后一组边界矩形；取不到时退回控件外接矩形附近。UIA/Win32 返回物理屏幕像素，`overlay.physical_to_qt()` 用当前显示器矩形与 Qt 逻辑 geometry/devicePixelRatio 映射到逻辑坐标（本机 3840×2160 物理 / 1920×1080 逻辑、DPR 2）。
-- 文字通过 SendInput 的 `KEYEVENTF_UNICODE` 发 UTF-16 码元；退格用 `VK_BACK`。WinUI RichEdit 会丢弃同一 SendInput 批次里的多个退格，所以实测后改成每个退格单独一对 down/up、间隔 16 ms；Unicode 每 96 字符一批并间隔 1 ms。失败抛出 InputError，控制器中止。
+- Windows 在标准 Unicode Edit / RichEdit 折叠选区使用 `EM_REPLACESEL` 直接插入；其他编辑器使用 `KEYEVENTF_UNICODE`。退格仍逐次验证，写入结果不明时不重试。
 
 ### 4.3 macOS
 
 实现位于 `src/yuliu/system/macos.py`；测试机是 Windows，因此标记为“已实现，未做真机验收”。
 
 - 用 ApplicationServices Accessibility：`AXIsProcessTrusted` 检查权限，`AXUIElementCreateSystemWide` 取 AXFocusedUIElement，接受 AXTextField / AXTextArea / AXSearchField / AXComboBox，拒绝 AXSecureTextField，并尽可能检查 AXValue 是否可设置。
-- caret 位置尝试 AXSelectedTextRange + AXBoundsForRange；取不到时回退到控件位置/尺寸角或鼠标位置。
-- 文字与退格通过 pynput 的 macOS Controller 发送（底层使用 CGEventKeyboardSetUnicodeString），不经过剪贴板。
+- macOS 光标矩形须有效且落在编辑框附近。优先 AXBoundsForRange；它为无效零矩形时查询 AXBoundsForTextMarkerRange，随后才使用相邻字符、输入框边缘或鼠标。
+- macOS 所有可编辑控件通过 Quartz CGEvent 提交 Unicode 文本，不按应用名分流，不使用 AXSelectedText 写入或剪贴板。AX 的“可写”属性只用于确认当前位置允许输入，不能证明 Electron 编辑器真正写入。
 - 需要辅助功能权限；打包 Info.plist 必须包含 NSMicrophoneUsageDescription。
 - 自动安装运行时目标为 macOS 13+ Apple Silicon（llama.cpp b13710）；Intel Mac 首版通过模型页的“服务地址”使用智能修正。ASR 受 sherpa-onnx 对应平台 wheel 可用性约束。
 
@@ -236,7 +246,7 @@ Git 不存权重。打包脚本按固定长度及 SHA-256 校验七个模型文�
 - **两个独立窗口**：主窗口“模型与修正”页只保留语音识别模型、本地纠错模型两张摘要卡与状态，以及“打开识别模型窗口”“打开本地纠错窗口”按钮。按钮发出请求，由 YuliuApp.open_model_window(kind) 创建各自的 ModelCardsWindow 顶层 QWidget；窗口非模态、可同时打开，关闭即隐藏，App 保留对象复用。
 - **卡片数据**：AppConfig 新增 asr_cards、llm_cards 列表与 asr_card_id、llm_card_id。每张卡片字段为 id、name、origin(local/download/service)、path、url、service_model。默认本地模型用虚拟卡片 id=default，不入列表、不可删除。旧 config 没有卡片字段时，from_dict 会按现有来源字段生成等价卡片并设好 id；运行时的 asr_source/asr_model_path/asr_download_url/asr_service_url/asr_service_model 与 llm_* 字段仍是加载模型的唯一来源，apply_card() 把选中卡片映射到这些字段。
 - **内置卡片**：桌面启动和保存时通过 `with_builtin_models()` 固定内置来源，旧外部配置仅保留，不提供自定义来源或描述的编辑入口。默认 X-ASR + Qwen，另可选 SenseVoiceSmall 或双开；保留有效的已存模式。
-- **Qwen 整理**：三端都支持原样输出、精简口语、翻译、自定义。切换时保留目标语言和自定义草稿；只将所选模式的要求用于推理。
+- **语音模型单选、文字校对固定**：语音识别可在 X-ASR 与 SenseVoiceSmall 中二选一，不再支持双开。Qwen3.5-0.8B 固定用于校对；普通听写只使用程序内置的固定校对规则，不携带可配置提示词或模板，旧双开配置回落为 X-ASR。
 
 ## 15. Windows 非管理员热键与停止后继续纠错（2026-12-26）
 

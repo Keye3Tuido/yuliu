@@ -198,6 +198,9 @@ class TranscriptState:
         self._held = 0
         # Raw and rendered offsets differ after translation or cleanup.
         self._boundaries: list[tuple[int, int]] = [(0, 0)]
+        # Settings are fixed per transcript. Keep only accepted pieces, never
+        # joined output: spacing and punctuation belong to the current boundary.
+        self._accepted: dict[tuple[int, bool, str, str], str] = {}
 
     # -- ASR updates -----------------------------------------------------
     def update_raw(self, text: str, now: float) -> bool:
@@ -364,6 +367,11 @@ class TranscriptState:
                     threshold = min(threshold, 4)
                 if len(prepared.replace(" ", "")) < min(threshold, MAX_FRAGMENT_CHARS):
                     return None
+            context = self.corrected[-self.context_chars:]
+            cached = self._accepted.get((generation, final, context, prepared))
+            if cached is not None:
+                self._commit(end, cached)
+                continue
             break
         else:
             return None
@@ -373,7 +381,7 @@ class TranscriptState:
             raw_start=self.corrected_len,
             raw_end=end,
             fragment=prepared,
-            context=self.corrected[-self.context_chars:],
+            context=context,
             final=bool(final),
             created_at=now,
             cleanup_prompt=self._cleanup_prompt,
@@ -396,6 +404,10 @@ class TranscriptState:
             return False
         if accepted and candidate:
             piece = normalize_fragment(clean_model_output(candidate), strip=True)
+            if piece:
+                if len(self._accepted) >= 64:
+                    self._accepted.pop(next(iter(self._accepted)))
+                self._accepted[(generation, req.final, req.context, req.fragment)] = piece
         else:
             piece = req.fragment
         self._commit(req.raw_end, piece or req.fragment)

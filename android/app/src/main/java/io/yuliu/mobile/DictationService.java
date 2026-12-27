@@ -28,13 +28,14 @@ public final class DictationService extends Service {
     private final Press press = new Press();
     private final Runnable limit = () -> act(press.end(false));
     private FloatingPad pad;
-    private LiveCaption caption, copyAction;
-    private String partial = "";
-    private final Runnable expireCopy = this::clearCopy;
+    private LiveCaption caption;
+    private final Runnable checkEditor = () -> {
+        if (listening() && !EditorSession.hasEditor()) cancel();
+    };
     private long session;
     private Engines model;
     private Utterance current;
-    private EditorSession destination;
+    private EditorSession.Stream destination;
     private boolean abandoned;
     private boolean closing, loaded, registered;
     private boolean paused;
@@ -77,10 +78,13 @@ public final class DictationService extends Service {
     }
 
     static void update() { if (refresh != null) refresh.run(); }
-    static void editorChanged() {
+    static void editorChanged(boolean rejected) {
         if (active!=null && active.pad!=null) {
-            active.clearCopy();
             active.clearCaption();
+            if (active.listening() && active.destination != null) {
+                if (rejected) active.cancel();
+                else if (active.destination.attach()) active.main.removeCallbacks(active.checkEditor);
+            }
             active.pad.fit();
             active.render();
         }
@@ -88,41 +92,8 @@ public final class DictationService extends Service {
     void padMoved() {
         if (pad == null) return;
         if (caption != null) caption.place(pad.anchor());
-        if (copyAction != null) copyAction.place(pad.anchor());
     }
 
-    private void clearCopy() {
-        main.removeCallbacks(expireCopy);
-        if (copyAction != null) copyAction.hide();
-        copyAction = null;
-    }
-
-    private boolean safeToCopy(EditorSession target) {
-        return !closing && active == this && pad != null && !locked() && canRecord(this)
-                && target != null && target.mayCopy();
-    }
-
-    private void offerCopy(EditorSession target, String text) {
-        if (text.isEmpty() || !safeToCopy(target)) return;
-        clearCopy();
-        LiveCaption action = new LiveCaption(pad.anchor());
-        copyAction = action;
-        action.offerCopy(pad.anchor(), () -> {
-            if (copyAction != action) return;
-            clearCopy();
-            if (!safeToCopy(target)) return;
-            try {
-                ClipData clip = ClipData.newPlainText("语流", text);
-                PersistableBundle extras = new PersistableBundle();
-                extras.putBoolean("android.content.extra.IS_SENSITIVE", true);
-                clip.getDescription().setExtras(extras);
-                getSystemService(ClipboardManager.class).setPrimaryClip(clip);
-            } catch (RuntimeException denied) {
-                Toast.makeText(this,"无法复制本段",Toast.LENGTH_SHORT).show();
-            }
-        });
-        main.postDelayed(expireCopy, 15000);
-    }
     private void clearCaption() { if (caption!=null) { caption.hide(); caption=null; } }
     static boolean canRecord(Context c) {
         return c.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -199,10 +170,8 @@ public final class DictationService extends Service {
         if (action == Press.Action.NONE) return;
         if (action == Press.Action.START) {
             if (!canRecord(this)) { shutdown("麦克风或悬浮窗权限已关闭"); return; }
-            clearCopy();
-            partial = "";
-            destination = EditorSession.begin();
-            if (destination == null || locked()) {
+            destination = new EditorSession.Stream();
+            if (!destination.attach() || locked()) {
                 if (destination != null) destination.cancel();
                 destination = null;
                 press.end(true);
@@ -232,7 +201,7 @@ public final class DictationService extends Service {
         } else {
             main.removeCallbacks(limit);
             abandoned = action == Press.Action.CANCEL;
-            if (abandoned) { partial = ""; clearCaption(); destination.cancel(); }
+            if (abandoned) { clearCaption(); destination.cancel(); }
             current.end(abandoned);
             status = abandoned ? "已取消" : "正在收尾…";
         }
@@ -247,9 +216,8 @@ public final class DictationService extends Service {
             return;
         }
         try {
-            partial = text;
-            if (destination.preview(text)) { clearCaption(); return; }
-            if (abandoned || closing || !destination.mayCopy()) return;
+            text = destination.preview(text);
+            if (text.isEmpty() || abandoned || closing) { clearCaption(); return; }
             if (caption==null) caption=new LiveCaption(pad.anchor());
             caption.show(pad.anchor(),text);
         } catch (RuntimeException unavailable) { cancel(); }
@@ -263,12 +231,12 @@ public final class DictationService extends Service {
 
     void focusLost() {
         if (current == null || closing || abandoned) return;
-        EditorSession target = destination;
-        String latest = partial;
-        cancel();
-        offerCopy(target, latest);
-        status = "输入位置已变化，已停止写入";
-        render();
+        clearCaption();
+        destination.detach();
+        if (!listening()) return; // Never follow a moved caret during finalization.
+        main.removeCallbacks(checkEditor);
+        // Android commonly sends finish and start as two separate callbacks.
+        if (!destination.attach()) main.postDelayed(checkEditor, 200);
     }
 
     private void complete(String text, String error) {
@@ -277,9 +245,9 @@ public final class DictationService extends Service {
         main.removeCallbacks(limit);
         press.end(true);
         current = null;
-        EditorSession target = destination;
+        main.removeCallbacks(checkEditor);
+        EditorSession.Stream target = destination;
         destination = null;
-        partial = "";
         try {
             if (abandoned) status = "已取消";
             else if (!error.isEmpty()) status = error;
@@ -288,7 +256,6 @@ public final class DictationService extends Service {
                 EditorSession.discardPending();
                 status = "未解锁或权限已关闭，本段未写入";
             } else if (!target.send(text, () -> {
-                offerCopy(target, text);
                 status = "未确认最终写入，输入框可能保留预览";
                 render();
             })) status = "未确认最终写入，输入框可能保留预览";
@@ -317,8 +284,7 @@ public final class DictationService extends Service {
     void up(long t) { act(press.release(t)); }
     void click() { down(SystemClock.uptimeMillis()); up(SystemClock.uptimeMillis()); }
     void cancel() {
-        partial = "";
-        clearCopy();
+        main.removeCallbacks(checkEditor);
         if (current == null) return;
         clearCaption();
         if (press.recording()) act(press.end(true));
@@ -354,8 +320,7 @@ public final class DictationService extends Service {
         if (current!=null) current.end(true);
         if (active == this) EditorSession.discardPending();
         destination = null;
-        partial = "";
-        clearCopy();
+        main.removeCallbacks(checkEditor);
         if (registered) unregisterReceiver(screen);
         clearCaption();
         if (pad!=null) pad.close();

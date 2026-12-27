@@ -39,6 +39,21 @@ def editor(monkeypatch):
     return backend, user, ctrl
 
 
+def test_native_insert_uses_text_not_keyboard(editor):
+    backend, user, _ = editor
+    def dispatch(hwnd, message, left, right, flags, timeout, result):
+        if message == 0xB0:
+            left._obj.value = right._obj.value = 3
+        else:
+            assert (hwnd, message, left, right.value) == (30, 0xC2, 1, "Hello，世界😀")
+        return 1
+    user.SendMessageTimeoutW.side_effect = dispatch
+    assert backend.get_caret().selection == (3, 3)
+    backend.type_text("Hello，世界😀")
+    assert user.SendMessageTimeoutW.call_count == 2
+    user.SendInput.assert_not_called()
+
+
 @pytest.mark.parametrize("name,start,end", [("Edit", 0, 0), ("RichEdit20W", 3, 7), ("RICHEDIT50W", 70000, 70000)])
 def test_native_selection_uses_full_offsets(editor, name, start, end):
     backend, user, ctrl = editor

@@ -30,6 +30,8 @@ class CaretInfo:
     # UIA Character units are provider-defined, not UTF-16 offsets.
     character_index: int | None = None
     position_step: int = 0  # +1 advanced, -1 returned to the previous endpoint.
+    transient: bool = False  # Focus provider is between controls; never inject.
+    text_length: int | None = None  # AXNumberOfCharacters, never the text itself.
 
     @property
     def relative_caret(self) -> bool:

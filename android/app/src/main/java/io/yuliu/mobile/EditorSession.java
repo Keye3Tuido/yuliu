@@ -4,7 +4,8 @@ package io.yuliu.mobile;
 final class EditorSession {
     interface Writer {
         boolean submit(String text);
-        default boolean allowCopy() { return false; }
+        default boolean allowCaption() { return false; }
+        default void finishComposition() {}
         default boolean compose(String text) { return false; }
         default boolean select(int start, int end) { return false; }
         default void after(long millis, Runnable timeout) {}
@@ -46,9 +47,68 @@ final class EditorSession {
 
     static boolean hasEditor() { return focused != null; }
 
-    boolean mayCopy() {
-        try { return focused == this && writer.allowCopy(); }
+    boolean mayShowCaption() {
+        try { return focused == this && writer.allowCaption(); }
         catch (RuntimeException unavailable) { return false; }
+    }
+
+    /** One recording can have many independently owned insertion ranges. */
+    static final class Stream {
+        private EditorSession target;
+        private String latest = "", prefix = "";
+
+        boolean attach() {
+            if (target == null) {
+                prefix = latest;
+                target = begin();
+            }
+            return target != null;
+        }
+
+        void detach() { target = null; }
+
+        // Snapshots are cumulative. An old correction spanning the boundary
+        // must not replay the old field or erase a confirmed new span.
+        private String suffix(String snapshot) {
+            latest = snapshot;
+            if (!snapshot.startsWith(prefix)) {
+                prefix = snapshot;
+                if (target != null) {
+                    // An outstanding setSelection may still move the caret.
+                    if (target.waiting != Wait.NONE) target.start = target.end = -1;
+                    target.freeze();
+                    target = begin();
+                }
+                return "";
+            }
+            return snapshot.substring(prefix.length());
+        }
+
+        String preview(String snapshot) {
+            String text = suffix(snapshot);
+            EditorSession current = target;
+            if (current == null || text.isEmpty() || current.preview(text)) return "";
+            return current == target && current.mayShowCaption() ? text : "";
+        }
+
+        boolean send(String snapshot, Runnable failure) {
+            String text = suffix(snapshot);
+            if (target == null) return false;
+            if (text.isEmpty()) { target.freeze(); return false; }
+            return target.send(text, failure);
+        }
+
+        void cancel() { if (target != null) target.cancel(); }
+    }
+
+    private void freeze() {
+        boolean finish = ime && live && !shown.isEmpty() && compStart == anchor
+                && compEnd == anchor + shown.length();
+        release();
+        if (finish) {
+            try { writer.finishComposition(); }
+            catch (RuntimeException ignored) { /* wait for a safe selection */ }
+        }
     }
 
     // Do not let a queued command survive a service stop and subsequent restart.
@@ -240,7 +300,11 @@ final class EditorSession {
             if (waiting == Wait.NONE || !previous || nextEnd != limit
                     || nextStart != (waiting == Wait.RANGE ? requestedStart : limit)
                     || composingStart != (composing ? anchor : -1) || composingEnd != (composing ? limit : -1)) {
-                fail(); // Includes manual motion, foreign composition, filters and reordered callbacks.
+                if (ending) { fail(); return; }
+                start = nextStart; end = nextEnd;
+                compStart = composingStart; compEnd = composingEnd;
+                freeze();
+                interrupted.run();
                 return;
             }
         }

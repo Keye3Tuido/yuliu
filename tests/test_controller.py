@@ -10,7 +10,7 @@ import pytest
 from PySide6.QtCore import QCoreApplication
 
 from yuliu.asr import AsrEvent
-from yuliu.config import AppConfig, DEFAULT_CLEANUP_PROMPT
+from yuliu.config import AppConfig
 from yuliu.controller import DictationController, FINALIZING, IDLE, LISTENING
 from yuliu.system.base import CaretInfo
 from yuliu.system.macos import MacInput
@@ -190,7 +190,7 @@ def test_mac_same_field_survives_first_tick_refresh_and_write(env, mac_focus, ac
 
 
 @pytest.mark.parametrize("attribute, value", [
-    ("identity", 2), ("identity", None), ("subrole", "AXSecureTextField"),
+    ("identity", None), ("subrole", "AXSecureTextField"),
     ("enabled", False), ("writable", False),
 ])
 def test_mac_unsafe_focus_stops_before_insertion(env, mac_focus, attribute, value):
@@ -216,8 +216,8 @@ def test_mac_native_wrapper_identity(env, mac_focus, monkeypatch):
     start(controller)
     for _ in wrappers[1:]:
         assert controller._refresh_target()
-    assert not controller._refresh_target()
-    assert controller.state == IDLE
+    assert controller._refresh_target()
+    assert controller.state == LISTENING
 
 
 @pytest.mark.parametrize("selection", [(0, 0), (1, 3), None])
@@ -228,7 +228,7 @@ def test_same_field_position_loss_blocks_revision(env, selection):
     assert inp.info.selection == (4, 4)
     inp.info = replace(inp.info, selection=selection)
     c._on_asr_update(c._generation, "新结果", False)
-    assert c.state == IDLE and inp.text == "测试😀"
+    assert c.state == LISTENING and inp.text == "测试😀"
     assert previews[-1] == "新结果"
 
 
@@ -242,7 +242,7 @@ def test_caret_moves_during_backspaces(env, monkeypatch):
         inp.info = replace(inp.info, selection=(1, 1))
     monkeypatch.setattr(inp, "delete_backward", moved)
     c._on_asr_update(c._generation, "新结果", False)
-    assert inp.text == "原始结" and c.state == IDLE
+    assert inp.text == "原始结" and c.state == LISTENING
 
 
 @pytest.mark.parametrize("selection,collapsed,expected", [((1, 2), False, ""), (None, False, ""), (None, True, "终稿")])
@@ -283,7 +283,7 @@ def test_editor_dropped_injected_text(env, monkeypatch):
     start(c)
     monkeypatch.setattr(inp, "type_text", lambda text: None)
     c._on_asr_update(c._generation, "文字", False)
-    assert c.state == IDLE and inp.text == ""
+    assert c.state == LISTENING and inp.text == ""
 
 
 def test_mac_identity_error_stops_without_writing(env, mac_focus, monkeypatch):
@@ -320,6 +320,164 @@ def test_start_types_partials_and_stop_finalizes(env):
     assert inp.text == "我们明天去公园。"
 
 
+@pytest.mark.parametrize("final", [False, True])
+def test_mac_delayed_ax_ack_does_not_split_english_or_replay(env, monkeypatch, final):
+    c, inp, _, _, _, notices, _, previews, _ = env
+    inp.name = "macos"
+    monkeypatch.setattr("yuliu.controller.time.sleep", lambda _: None, raising=False)
+    start(c)
+    c._on_asr_update(c._generation, "I want someone", False)
+    original = inp.type_text
+    stale = []
+    def delayed(text):
+        stale.append(inp.info)
+        original(text)
+    monkeypatch.setattr(inp, "type_text", delayed)
+    monkeypatch.setattr(inp, "get_caret", lambda: stale.pop() if stale else inp.info)
+    if final:
+        c.request_toggle()
+    c._on_asr_update(c._generation, "I want someone that", final)
+    if not final:
+        c._on_asr_update(c._generation, "I want someone that works", False)
+    assert not c._writes_blocked and not c._new_span
+    assert inp.text == previews[-1] == ("I want someone that" if final else "I want someone that works")
+    assert inp.type_calls == (2 if final else 3)
+
+
+@pytest.mark.parametrize("late", [True, False])
+def test_mac_missing_update_does_not_consume_english_words(env, monkeypatch, late):
+    c, inp, _, _, clock, _, _, previews, _ = env
+    inp.name = "macos"
+    monkeypatch.setattr("yuliu.controller.time.sleep", lambda _: None, raising=False)
+    monkeypatch.setattr(inp, "get_caret", lambda: replace(inp.info, text_length=len(inp.text)))
+    start(c)
+    write = inp.type_text
+    c._on_asr_update(c._generation, "making", False)
+    monkeypatch.setattr(inp, "type_text", lambda text: None)
+    c._on_asr_update(c._generation, "making you", False)
+    if late:
+        write(" you")
+    monkeypatch.setattr(inp, "type_text", write)
+    clock.advance(0.15)
+    c._on_asr_update(c._generation, "making you just", False)
+    assert inp.text == previews[-1] == "making you just"
+    c.request_toggle()
+    c._on_asr_update(c._generation, "making you just.", True)
+    assert inp.text == previews[-1] == "making you just."
+
+
+def test_mac_no_replay_after_failed_insert_and_manual_edit(env, monkeypatch):
+    c, inp, *_ = env
+    inp.name = "macos"
+    monkeypatch.setattr("yuliu.controller.time.sleep", lambda _: None, raising=False)
+    monkeypatch.setattr(inp, "get_caret", lambda: replace(inp.info, text_length=len(inp.text)))
+    start(c)
+    write = inp.type_text
+    c._on_asr_update(c._generation, "making", False)
+    monkeypatch.setattr(inp, "type_text", lambda text: None)
+    c._on_asr_update(c._generation, "making you", False)
+    c._on_user_activity()
+    write(" manual ")
+    monkeypatch.setattr(inp, "type_text", write)
+    c._on_asr_update(c._generation, "making you just", False)
+    assert inp.text == "making manual just"
+
+
+def test_tick_during_insert_does_not_split_same_field(env, monkeypatch):
+    c, inp, *_ = env
+    start(c)
+    write = inp.type_text
+    def nested(text):
+        write(text)
+        c._tick_count = 3
+        c._on_tick()
+    monkeypatch.setattr(inp, "type_text", nested)
+    c._on_asr_update(c._generation, "making", False)
+    assert not c._raw_prefix
+    c._on_user_activity()
+    c._on_asr_update(c._generation, "making you just", False)
+    assert inp.text == "making you just"
+
+
+def test_english_preview_keeps_spaces_across_editor_changes(env):
+    c, inp, _, _, _, _, _, previews, _ = env
+    start(c)
+    text = "I want someone"
+    c._on_asr_update(c._generation, text, False)
+    for token, part in enumerate([" that works.", " Thinking of", " you"]):
+        inp.text = ""
+        inp.info = replace(inp.info, token=str(token), selection=(0, 0))
+        text += part
+        c._on_asr_update(c._generation, text, False)
+        assert inp.text == part.strip()
+        assert previews[-1] == text
+
+
+def test_windows_moving_caret_keeps_capture_and_limits_revisions(env):
+    c, inp, capture, _, _, _, _, previews, _ = env
+    inp.name = "windows"
+    start(c)
+    c._on_asr_update(c._generation, "旧句", False)
+    inp.text = "人工文字"
+    inp._move()
+    c._on_user_activity()
+    c._on_tick()
+    assert c.state == LISTENING and not capture.stopped
+    c._on_asr_update(c._generation, "旧句新字", False)
+    c._on_asr_update(c._generation, "旧句新词", False)
+    assert inp.text == "人工文字新词" and previews[-1] == "旧句新词"
+    c.request_toggle()
+    c._on_asr_update(c._generation, "旧句新词。", True)
+    assert c.state == IDLE and capture.stopped and inp.text == "人工文字新词。"
+
+
+def test_windows_change_editors_never_replays_old_text(env):
+    c, inp, capture, *_ = env
+    inp.name = "windows"
+    start(c)
+    c._on_asr_update(c._generation, "旧框", False)
+    inp.text = ""
+    inp.info = replace(inp.info, token="other", selection=(0, 0))
+    c._on_tick()
+    c._on_asr_update(c._generation, "旧框新框", False)
+    assert inp.text == "新框" and not capture.stopped
+    inp.info = replace(inp.info, selection=(0, 2))
+    c._on_asr_update(c._generation, "旧框新框暂停", False)
+    assert inp.text == "新框" and c.state == LISTENING
+    inp.info = replace(inp.info, selection=(2, 2))
+    c._on_asr_update(c._generation, "旧框新框暂停恢复", False)
+    assert inp.text == "新框恢复" and c.state == LISTENING
+
+
+def test_windows_caret_jump_without_click_is_not_stop(env):
+    c, inp, capture, *_ = env
+    inp.name = "windows"
+    start(c)
+    c._on_asr_update(c._generation, "原来", False)
+    inp.info = replace(inp.info, selection=(0, 0))
+    inp.text = ""
+    c._on_asr_update(c._generation, "原来继续", False)
+    assert inp.text == "继续" and not capture.stopped
+    inp.info = replace(inp.info, secure=True)
+    c._on_asr_update(c._generation, "原来继续敏感", False)
+    assert c.state == IDLE and capture.stopped and inp.text == "继续"
+
+
+def test_windows_focus_settles_and_missing_position_does_not_abort(env, monkeypatch):
+    c, inp, capture, *_ = env
+    inp.name = "windows"
+    monkeypatch.setattr("yuliu.controller.time.sleep", lambda _: None, raising=False)
+    reads = iter([CaretInfo(False), inp.info])
+    monkeypatch.setattr(inp, "get_caret", lambda: next(reads, inp.info))
+    start(c)
+    inp.info = replace(inp.info, selection=None, selection_blocked=True)
+    c._on_asr_update(c._generation, "暂缓", False)
+    assert not inp.text and not capture.stopped
+    inp.info = CaretInfo(False, reason="只读")
+    c._on_tick()
+    assert c.state == IDLE and capture.stopped
+
+
 def test_not_editable_does_not_open_microphone(env):
     controller, inp, capture, asr, clock, notices, states, previews, rejected = env
     inp.info = CaretInfo(False, reason="当前焦点不是编辑框")
@@ -340,6 +498,7 @@ def test_focus_loss_freezes_text_without_waiting_for_ai(env):
     controller, inp, capture, asr, clock, notices, *_ = env
     start(controller)
     controller._on_asr_update(controller._generation, "我们明天在座项目汇报", False)
+    inp.info = CaretInfo(False, reason="只读")
     inp.same = False
     clock.advance(0.05)
     controller._on_tick()
@@ -348,15 +507,14 @@ def test_focus_loss_freezes_text_without_waiting_for_ai(env):
     assert notices[-1][1] == "warn"
 
 
-def test_user_activity_aborts_and_late_events_are_ignored(env):
+def test_user_activity_keeps_audio_but_cannot_edit_previous_span(env):
     controller, inp, capture, asr, clock, notices, states, previews, rejected = env
     start(controller)
     controller._on_asr_update(controller._generation, "已经写入", False)
     controller._on_user_activity()
-    assert controller.state == IDLE and capture.stopped
-    old = controller._generation - 1
-    controller._on_asr_update(old, "不该出现", True)
-    assert inp.text == "已经写入"
+    assert controller.state == LISTENING and not capture.stopped
+    controller._on_asr_update(controller._generation, "已经写入后续", False)
+    assert inp.text == "已经写入后续"
 
 
 def test_correction_replaces_stable_prefix_after_debounce(env):
@@ -631,7 +789,7 @@ def test_uia_lost_position_stops_before_second_backspace(env, monkeypatch, moved
     start(c)
     c._on_asr_update(c._generation, "甲乙丙", False)
     c._on_asr_update(c._generation, "修订", False)
-    assert c.state == IDLE and inp.text == "甲乙"
+    assert c.state == LISTENING and inp.text == "甲乙"
 
 
 def test_windows_relative_caret_revises_then_stops_on_manual_jump(env, monkeypatch):
@@ -700,29 +858,91 @@ def test_long_translation_publishes_in_order_with_per_segment_budget(env, monkey
     assert inp.text.count("Done.") == len(corrector.calls) and "明天" not in inp.text
 
 
-def test_dual_streams_and_rechecks_revised_winner(env):
-    controller, inp, _, _, clock, *_ = env
-    controller.update_config(replace(controller.config, asr_mode="dual"))
+def test_base_edit_deadline_is_shared_by_all_pending_fragments(env):
+    c, inp, _, _, clock, *_ = env
     corrector = FakeCorrector()
-    controller.set_corrector(corrector, ready=True)
-    start(controller)
-    gen = controller._generation
-    controller._on_asr_update(gen, "我们在座项目汇报", False)
-    clock.advance(0.3)
-    controller._on_tick()
-    assert wait_until(lambda: controller._pending_future.done())
-    controller._on_tick()
-    assert inp.text == "我们在做项目汇报" and not corrector.calls[0].final
-    controller.request_toggle()
-    clock.advance(5)
-    controller._on_tick()
-    assert controller.state == FINALIZING and len(corrector.calls) == 1
-    controller._on_asr_update(gen, "我们正在做汇报。", True)
-    controller._on_asr_update(gen, "迟到的副路", True)
-    assert wait_until(lambda: controller._pending_future.done())
-    controller._on_tick()
-    assert len(corrector.calls) == 2 and corrector.calls[-1].fragment == "我们正在做汇报。"
-    assert inp.text == "我们正在做汇报。"
+    c.set_corrector(corrector)
+    start(c)
+    c.request_toggle()
+    raw = "今天开会。" * 48
+    c._on_asr_update(c._generation, raw, True)
+    deadline = c._final_hard_deadline
+    assert wait_until(lambda: c._pending_future.done())
+    clock.advance(0.2)
+    c._on_tick()
+    assert c.state == FINALIZING and c._final_hard_deadline == deadline
+    clock.advance(0.4)
+    c._on_tick()
+    assert c.state == IDLE and inp.text == raw
+    assert len(corrector.calls) <= 2
+
+
+def test_pending_audio_drain_still_advances_stable_speech(env):
+    c, _, _, _, clock, *_ = env
+    c.set_corrector(FakeCorrector())
+    start(c)
+    c._on_asr_update(c._generation, "开会前准备材料。", False)
+    c.request_toggle()
+    clock.advance(0.25)
+    c._on_tick()
+    assert c._pending_future is not None and not c._final_event_received
+
+
+def test_mac_switch_editor_continues_only_new_segment(env, mac_focus):
+    c, inp, capture, *_ = env
+    start(c)
+    c._on_asr_update(c._generation, "原内容", False)
+    mac_focus.identity = 2
+    inp.text = ""
+    inp._move()
+    c._on_asr_update(c._generation, "原内容新输入", False)
+    assert inp.text == "新输入" and c.state == LISTENING and not capture.stopped
+
+
+def test_windows_brief_focus_gap_does_not_stop_or_replay(env):
+    c, inp, capture, _, clock, *_ = env
+    inp.name = "windows"
+    start(c)
+    old = inp.info
+    inp.info = CaretInfo(False, transient=True)
+    c._on_tick()
+    assert not capture.stopped and c._writes_blocked
+    clock.advance(0.1)
+    inp.info = old
+    c._on_tick()
+    c._on_asr_update(c._generation, "继续", False)
+    assert c.state == LISTENING and inp.text == "继续"
+    inp.info = CaretInfo(False, transient=True)
+    c._on_tick()
+    clock.advance(0.4)
+    c._on_tick()
+    assert capture.stopped
+
+
+def test_final_corrections_coalesce_into_one_write(env):
+    c, inp, _, _, clock, *_ = env
+    c.set_corrector(FakeCorrector())
+    start(c)
+    c.request_toggle()
+    clock.advance(0.05)
+    c._on_asr_update(c._generation, "明天开会。" * 30, True)
+    for _ in range(10):
+        if c.state == IDLE:
+            break
+        assert wait_until(lambda: c._pending_future.done())
+        clock.advance(0.02)
+        c._on_tick()
+    assert c.state == IDLE and inp.type_calls == 1
+    assert inp.text == "明天开会。" * 30
+    assert c._metrics["final_after_stop_ms"] == pytest.approx(50)
+    assert c._metrics["post_asr_ms"] > 0
+
+
+def test_dual_mode_is_no_longer_selectable():
+    assert AppConfig.from_dict({"asr_mode": "dual"}).with_builtin_models().asr_mode == "default"
+    assert AppConfig.from_dict({"asr_mode": "sensevoice"}).with_builtin_models().asr_mode == "sensevoice"
+    assert AppConfig.from_dict({"asr_mode": "default"}).with_builtin_models().asr_mode == "default"
+
 
 
 def test_final_correction_is_applied_after_stop(env):
@@ -764,7 +984,7 @@ def test_cleanup_streams_with_raw_fallback(env, accepted):
     controller._on_tick()
     assert controller.state == IDLE and len(corrector.calls) == 1
     request = corrector.calls[0]
-    assert not request.final and request.fragment == text and request.cleanup_prompt == DEFAULT_CLEANUP_PROMPT
+    assert not request.final and request.fragment == text and request.cleanup_prompt == ""
     assert inp.text == ("下午三点开会。" if accepted else text)
 
 

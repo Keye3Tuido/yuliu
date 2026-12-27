@@ -16,11 +16,11 @@ from .models import (
 )
 
 DEFAULT_CARD_ID = "default"
-ASR_MODES = ("default", "sensevoice", "dual")
+ASR_MODES = ("default", "sensevoice")
 ORIGINS = ("local", "download", "service")
 MAX_DESCRIPTION_CHARS = 500
 MAX_CLEANUP_PROMPT_CHARS = 1000
-CLEANUP_MODES = {"raw": "原样输出", "concise": "精简口语", "translate": "翻译", "custom": "自定义"}
+CLEANUP_MODES = {"raw": "仅校对修正", "translate": "翻译", "custom": "自定义整理"}
 DEFAULT_LANGUAGE = "中文"
 # Fixed provenance from the bundled manifests, independent of editable notes.
 MODEL_SOURCES = {
@@ -31,9 +31,9 @@ MODEL_SOURCES = {
     "llm": "模型来源：Qwen/Qwen3.5-0.8B\nGGUF 量化：bartowski/Qwen_Qwen3.5-0.8B-GGUF · Q4_K_M",
 }
 DEFAULT_DESCRIPTIONS = {
-    "sensevoice": "支持普通话、英语、粤语、日语和韩语。结束听写时整句识别，不提供实时预览。",
-    "asr": "支持中文（普通话）和英语。粤语、日语和韩语的识别效果不保证。",
-    "llm": "Qwen3.5 0.8B 支持中、英、日、韩等多语言文本，不扩展语音识别语言。翻译质量因语言而异。",
+    "sensevoice": "支持语言：普通话、英语、粤语、日语、韩语\n识别方式：长语音分段识别",
+    "asr": "支持语言：普通话、英语\n流式输入：实时连续识别",
+    "llm": "Qwen3.5 0.8B · 支持语言：中文、英语、日语、韩语等文字；流式校对：支持稳定片段边识别边校对",
 }
 
 

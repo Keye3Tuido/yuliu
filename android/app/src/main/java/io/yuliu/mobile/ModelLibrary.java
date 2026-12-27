@@ -41,7 +41,7 @@ final class ModelLibrary {
     void markPrepared() { prefs.edit().putBoolean(PREPARED,true).apply(); }
     boolean dual() {
         // Older installs stored the primary ID but had no explicit dual preference.
-        return DEFAULT.equals(selected(ASR)) && prefs.getBoolean(DUAL,false);
+        return false;
     }
     private static boolean builtInSpeech(String kind,String id) {
         return ASR.equals(kind) && (DEFAULT.equals(id) || SENSE.equals(id));
@@ -70,10 +70,10 @@ final class ModelLibrary {
         edit.apply();
     }
     String cleanupFor(String fixId) {
-        return OFF.equals(fixId) ? "" : settings(FIX,fixId).cleanup();
+        return "";
     }
     String translationTarget(String fixId) {
-        return OFF.equals(fixId) ? "" : settings(FIX,fixId).translation();
+        return "";
     }
 
     JSONObject get(String id) {
@@ -120,7 +120,7 @@ final class ModelLibrary {
     void select(String kind, String id) {
         select(kind,id,false);
     }
-    void selectDual() { select(ASR,DEFAULT,true); }
+    void selectDual() { select(ASR,DEFAULT,false); }
     private void select(String kind, String id, boolean dual) {
         if (OFF.equals(id) && !(app instanceof CustomCardProbe)) throw new IllegalArgumentException("本机修正常开");
         if (OFF.equals(id) && !FIX.equals(kind) || !ready(kind,id)) throw new IllegalStateException("模型尚未准备好");

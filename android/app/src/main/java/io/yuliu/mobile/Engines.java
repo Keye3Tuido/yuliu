@@ -129,7 +129,8 @@ final class Engines implements AutoCloseable {
         attempts++;
         if (fix==null && remoteFix==null) return text;
         try {
-            String result=stream().finish(text,cancelled,preview);
+            boolean basic=translationTarget.isEmpty() && organizingPrompt.isEmpty();
+            String result=stream().finish(text,cancelled,preview,basic ? 2200 : 0);
             fallback=stream.fallback;
             return result;
         } finally { clearStream(); }

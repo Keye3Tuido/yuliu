@@ -34,7 +34,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--list-devices", action="store_true", help="列出可用的音频输入设备")
     parser.add_argument("--diagnose", action="store_true", help="显示模型、权限与设备的只读诊断")
     parser.add_argument("--transcribe", type=Path, metavar="WAV", help="离线转写一个 WAV 文件（诊断用）")
-    parser.add_argument("--asr-mode", choices=("default", "sensevoice", "dual"), help="指定转写模式，未指定时沿用桌面设置")
+    parser.add_argument("--asr-mode", choices=("default", "sensevoice"), help="指定转写模式，未指定时沿用桌面设置")
     parser.add_argument("--benchmark", type=Path, metavar="WAV", help="测量一个 WAV 的流式识别耗时并输出 JSON")
     parser.add_argument("--realtime", action="store_true", help="配合 --transcribe/--benchmark 模拟实时喂音频")
     parser.add_argument("--models-dir", type=Path, default=None, help="覆盖默认模型目录")

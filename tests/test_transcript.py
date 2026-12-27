@@ -192,6 +192,31 @@ def test_asr_revises_only_touched_segment_after_length_changing_rewrite():
     assert st.final_complete and st.display == "明天开会。小李主持。"
 
 
+def test_repeated_final_chunks_reuse_matching_context_without_dropping_text():
+    for settings in ({}, {"cleanup_prompt": "精简"}, {"translation_target": "英文"}):
+        st = TranscriptState(**settings)
+        chunk = "甲乙丙丁" * 16
+        st.update_raw(chunk * 22, 0)
+        calls = 0
+        while (req := st.next_request(1, 0, final=True)) is not None:
+            calls += 1
+            assert st.accept_correction(req.id, 1, req.fragment, accepted=True)
+        assert calls == 3  # Empty, 64 and then identical 80-character contexts.
+        assert st.final_complete and st.display == chunk * 22
+
+
+def test_rejected_or_different_stage_requests_are_not_reused():
+    st = TranscriptState(context_chars=1)
+    for i in range(3):
+        st.update_raw("甲。" * (i + 1), i)
+        st.tick(i + 0.2)
+        req = st.next_request(1, i + 0.2)
+        assert req and st.accept_correction(req.id, 1, "乙。", accepted=i != 1)
+    st.update_raw("甲。" * 4, 3)
+    assert st.next_request(1, 3, final=True).fragment == "甲。"
+    assert st.display == "乙。甲。乙。甲。"
+
+
 def test_unpunctuated_live_and_final_requests_are_bounded_without_loss():
     text = "甲乙丙丁" * 55
     st = TranscriptState(translation_target="英文")

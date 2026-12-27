@@ -3,7 +3,6 @@ import threading
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from yuliu.config import DEFAULT_CLEANUP_PROMPT
 from yuliu.correction import LocalChatCorrector, _completion_url, _preserve_boundaries, check_llm_health
 from yuliu.transcript import CorrectionRequest
 
@@ -161,16 +160,16 @@ def test_cleanup_rejects_changed_number_and_excessive_rewrite(monkeypatch):
     assert not c.correct(replace(req, fragment="今天公司全体员工在会议室开会。"), 1000).accepted
 
 
-def test_cleanup_preset_removes_clear_leading_filler_but_preserves_order(monkeypatch):
+
+def test_explicit_custom_cleanup_remains_single_explicit_request(monkeypatch):
     c = LocalChatCorrector("http://127.0.0.1")
-    req = replace(_request("那个，下午三点开会。"), final=True, cleanup_prompt=DEFAULT_CLEANUP_PROMPT)
-    monkeypatch.setattr(c, "_post", lambda request, _: request.fragment)
-    assert c.correct(req, 1000).candidate == "下午三点开会。"
-    req = replace(req, fragment="那个文件记得保存。")
-    assert c.correct(req, 1000).candidate == req.fragment
-    req = replace(req, fragment="先保存文件，然后重启。")
-    monkeypatch.setattr(c, "_post", lambda *_: "已保存文件，然后重启。")
-    assert c.correct(req, 1000).reason == "changed_relation"
+    calls = []
+    def post(request, timeout):
+        calls.append(request.cleanup_prompt)
+        return request.fragment
+    monkeypatch.setattr(c, "_post", post)
+    req = replace(_request("今天天气不错我们下午去公园"), final=True, cleanup_prompt="保持原样，不补标点。")
+    assert c.correct(req, 1000).candidate == req.fragment and len(calls) == 1
 
 
 def test_translate_final_without_cleanup_rules_or_context():

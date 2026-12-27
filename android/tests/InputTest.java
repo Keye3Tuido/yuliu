@@ -325,6 +325,49 @@ public final class InputTest {
         assert EditorSession.begin().send("二") && writes[0] == 2;
     }
 
+    private static void followWritableTargets() {
+        for (boolean ime : new boolean[]{true, false}) {
+            Field field = new Field(ime, true);
+            field.session.finish();
+            EditorSession.Stream stream = new EditorSession.Stream();
+            Runnable move = () -> { stream.detach(); stream.attach(); };
+            EditorSession first = EditorSession.start(field, move, 1, 1, ime);
+            assert stream.attach();
+            stream.preview("前");
+            first.selection(1,1,2,2,field.cs,field.ce);
+            field.cs = field.ce = -1;
+            field.start = field.end = 1;
+            first.selection(2,2,1,1,-1,-1);
+            stream.preview("前新");
+            assert field.value.toString().equals("甲新前乙");
+            first.selection(1,1,2,2,field.cs,field.ce);
+            first.finish();
+            stream.preview("前新过渡");
+            StringBuilder other = new StringBuilder();
+            EditorSession second = EditorSession.start(s -> { other.append(s); return true; }, move, 0, 0, false);
+            assert stream.attach();
+            first.selection(2,2,1,1,-1,-1);
+            stream.preview("改写过去");
+            assert other.length() == 0;
+            assert stream.send("改写过去续写", null);
+            assert other.toString().equals("续写");
+            second.finish();
+            stream.detach(); // The previous send completed the second session.
+            StringBuilder pending = new StringBuilder();
+            EditorSession third = EditorSession.start(s -> { pending.append(s); return true; }, move, 0, 0, false);
+            assert stream.attach();
+            stream.preview("改写过去续写新段");
+            stream.preview("重写前缀");
+            stream.preview("重写前缀未确认");
+            assert pending.toString().equals("新段");
+            third.selection(0,0,2,2,-1,-1);
+            assert stream.send("重写前缀未确认现在", null);
+            assert pending.toString().equals("新段现在");
+            third.finish();
+        }
+    }
+
+
     public static void main(String[] args) {
         StringBuilder field = new StringBuilder("甲乙");
         int[] cancel = {0};
@@ -356,6 +399,7 @@ public final class InputTest {
         assert !Editors.accepts(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
         assert !Editors.accepts(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD);
         assert !Editors.accepts(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        followWritableTargets();
         imePreview();
         firstFocus();
         directPreview();

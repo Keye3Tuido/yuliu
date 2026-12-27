@@ -43,6 +43,66 @@ def adapter(selected):
     return mac
 
 
+@pytest.mark.parametrize("box", [((0, 0), (0, 18)), ((900, 300), (0, 20)), ((-600, 250), (0, 0))])
+def test_invalid_range_uses_editor_on_left_display(box):
+    mac = adapter((0, 0))
+    ax = mac._as
+    ax.kAXValueCGPointType, ax.kAXValueCGSizeType = 5, 6
+    ax.AXValueGetValue = lambda value, kind, out: (True, value)
+    ax.attrs.update(AXPosition=(-690, 200), AXSize=(380, 80))
+    ax.AXUIElementCopyParameterizedAttributeValue = lambda *_: (0, box)
+    assert mac.get_caret().anchor == (-682, 256)
+
+
+def test_stale_range_uses_adjacent_glyph_without_changing_selection():
+    mac = adapter((7, 0))
+    ax = mac._as
+    ax.AXValueCreate = lambda kind, value: value
+    ax.AXUIElementCopyParameterizedAttributeValue = lambda el, name, r, out: (
+        0, ((120, 180) if r == (6, 1) else (0, 0), (0, 16)))
+    info = mac.get_caret()
+    assert info.anchor == (120, 180) and info.selection == (7, 7)
+
+
+@pytest.mark.parametrize("claims_writable", [False, True])
+def test_text_is_unicode_without_ax_insert(monkeypatch, claims_writable):
+    q = pytest.importorskip("Quartz")
+    mac = adapter((2, 0))
+    mac._quartz = q
+    assert mac.get_caret().editable
+    writes = []
+    mac._as.AXUIElementIsAttributeSettable = lambda *args: (0, claims_writable)
+    # Simulate Electron returning success without changing the document.
+    mac._as.AXUIElementSetAttributeValue = lambda *args: writes.append(args) or 0
+    sent, flags = [], []
+    def capture(tap, event):
+        if q.CGEventGetType(event) == q.kCGEventKeyDown:
+            sent.append(q.CGEventKeyboardGetUnicodeString(event, 32, None, None)[1])
+            flags.append(q.CGEventGetFlags(event))
+    monkeypatch.setattr(q, "CGEventPost", capture)
+    mac.type_text("Hello World，测试😀")
+    assert "".join(sent) == "Hello World，测试😀"
+    assert flags and not any(flags) and not writes
+
+
+def test_text_marker_bounds_survive_feishu_zero_range():
+    mac = adapter((406, 0))
+    ax = mac._as
+    ax.attrs.update(AXPosition=((1069, 111)), AXSize=((820, 1089)),
+                    AXSelectedTextMarkerRange=object())
+    ax.AXValueGetValue = lambda value, kind, out: (True, value)
+    def bounds(el, name, value, out):
+        assert el is ax.element
+        if name == "AXBoundsForRange":
+            return 0, ((0, 1169), (0, 0))
+        assert name == "AXBoundsForTextMarkerRange" and value is ax.attrs["AXSelectedTextMarkerRange"]
+        return 0, ((1119, 639), (0, 17))
+    ax.AXUIElementCopyParameterizedAttributeValue = bounds
+    info = mac.get_caret()
+    assert info.editable and info.anchor == (1119, 639) and info.height == 17
+    assert info.selection == (406, 406)
+
+
 def test_ax_caret_selection_and_focus_are_independent():
     mac = adapter((0, 0))
     first = mac.get_caret()
@@ -55,6 +115,7 @@ def test_ax_caret_selection_and_focus_are_independent():
     mac._as.element = object()
     assert not mac.still_same(first)
     assert set(mac._as.reads) <= {"AXRole", "AXSubrole", "AXEnabled", "AXFocusedUIElement",
+                                  "AXPosition", "AXSize", "AXNumberOfCharacters",
                                   "AXSelectedTextRange", "AXSelectedTextRanges", "AXBoundsForRange"}
 
 

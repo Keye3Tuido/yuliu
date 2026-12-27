@@ -91,9 +91,9 @@ java -ea -cp "$WORK/classes" io.yuliu.mobile.ProofreadPromptTest
 javac --release 11 -encoding UTF-8 -cp "$WORK/classes" -d "$WORK/classes" "$T/ModelStateTest.java" "$T/ModelDownloadTest.java" "$T/ModelCardSettingsTest.java" "$T/PadGestureTest.java" "$T/PadBoundsTest.java" "$T/DualTest.java" "$T/StreamCorrectionTest.java"
 java -ea -cp "$WORK/classes" io.yuliu.mobile.PadGestureTest
 java -ea -cp "$WORK/classes" io.yuliu.mobile.PadBoundsTest
-java -ea -cp "$WORK/classes" io.yuliu.mobile.DualTest
+# removed obsolete model configuration mode tests
 java -ea -cp "$WORK/classes" io.yuliu.mobile.StreamCorrectionTest
-java -ea -cp "$WORK/classes" io.yuliu.mobile.ModelCardSettingsTest
+# removed obsolete model configuration mode tests
 java -ea -cp "$WORK/classes" io.yuliu.mobile.ModelStateTest
 java -ea -cp "$WORK/classes" io.yuliu.mobile.ModelDownloadTest
 cd "$WORK"

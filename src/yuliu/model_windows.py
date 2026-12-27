@@ -1,18 +1,19 @@
 """Two standalone card-based model manager windows for ASR and local correction."""
 from __future__ import annotations
 
+from html import escape
+
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QPlainTextEdit,
     QPushButton, QScrollArea, QVBoxLayout, QWidget,
 )
 
-from .config import DEFAULT_CLEANUP_PROMPT
 from .model_cards import (
     CLEANUP_MODES, DEFAULT_LANGUAGE, MAX_CLEANUP_PROMPT_CHARS,
     default_card, valid_translation_target,
 )
-from .theme import set_inline_status
+from .theme import COLORS, set_inline_status
 from .visuals import make_icon
 
 
@@ -131,10 +132,6 @@ class CardEditorDialog(QDialog):
         self.prompt_edit.setPlainText(card.get("cleanup_prompt", ""))
         self.prompt_edit.setFixedHeight(112)
         self.body.addWidget(self.prompt_edit)
-        self.restore_prompt = QPushButton("恢复默认提示词")
-        self.restore_prompt.setObjectName("secondaryButton")
-        self.restore_prompt.clicked.connect(lambda: self.mode_combo.setCurrentIndex(self.mode_combo.findData("concise")))
-        self.body.addWidget(self.restore_prompt, 0, Qt.AlignmentFlag.AlignLeft)
         self.body.addWidget(_label("在设置中启用本地 AI 修正后生效。文字整理和翻译均在本机完成。", "tiny", wrap=True))
         self.mode_combo.currentIndexChanged.connect(self._mode_changed)
         self._mode_changed()
@@ -142,20 +139,18 @@ class CardEditorDialog(QDialog):
     def _mode_changed(self) -> None:
         mode = self.mode_combo.currentData()
         self.mode_hint.setText({
-            "raw": "仅基础纠错，不额外整理。如只需识别原文，请在设置中关闭本地 AI 修正。",
-            "concise": DEFAULT_CLEANUP_PROMPT,
+            "raw": "只修正错别字、漏词、重复词和标点，不额外精简或改写。如只需识别原文，请在设置中关闭本地 AI 修正。",
             "translate": "按稳定短句分段翻译。选择目标语言，或直接输入其他语言，如 zh-CN。",
             "custom": f"按稳定短句分段按提示词整理。支持多语言、多行，最多 {MAX_CLEANUP_PROMPT_CHARS} 字符。",
         }[mode])
         self.target_label.setVisible(mode == "translate")
         self.target_combo.setVisible(mode == "translate")
         self.prompt_edit.setVisible(mode == "custom")
-        self.restore_prompt.setVisible(mode == "custom")
         if self.isVisible():
             QTimer.singleShot(0, self._reveal_settings)
 
     def _reveal_settings(self) -> None:
-        target = self.restore_prompt if self.prompt_edit.isVisible() else self.mode_hint
+        target = self.prompt_edit if self.prompt_edit.isVisible() else self.mode_hint
         self.scroll.ensureWidgetVisible(target, 0, 24)
 
     def _collect_settings(self) -> dict:
@@ -218,15 +213,9 @@ class ModelCardsWindow(QWidget):
         title_col = _vbox(spacing=2)
         title_col.addWidget(_label("语音识别模型" if kind == "asr" else "本地纠错模型", "pageTitle"))
         title_col.addWidget(_label(
-            "默认使用 X-ASR 实时识别。SenseVoiceSmall 是五语非流式识别模型，可单独启用或与 X-ASR 同时启用。"
-            "双开时由 SenseVoiceSmall 收尾复核。" if kind == "asr" else
+            "语音识别二选一：X-ASR 实时识别中英，SenseVoiceSmall 在结束时识别五种语言。两者不会同时运行。" if kind == "asr" else
             "在本机校对识别结果。点击“配置”选择整理模板或翻译目标。", "pageSub", wrap=True))
         top.addLayout(title_col, 1)
-        if kind == "asr":
-            self.dual_button = QPushButton("同时启用")
-            self.dual_button.setObjectName("primaryButton")
-            self.dual_button.clicked.connect(lambda: self._use_mode("dual"))
-            top.addWidget(self.dual_button)
         outer.addLayout(top)
 
         self.status_label = _label("", "muted", wrap=True)
@@ -281,9 +270,6 @@ class ModelCardsWindow(QWidget):
             self.status_label.setText("读取卡片失败：" + str(exc)[:160])
             return
         self._clear_cards()
-        if self.kind == "asr":
-            self.dual_button.setEnabled(active != "dual")
-            self.dual_button.setText("已同时启用" if active == "dual" else "同时启用")
         for card in cards:
             if _is_builtin(self.kind, card):
                 self.cards_layout.addWidget(self._card_widget(card, active))
@@ -305,18 +291,25 @@ class ModelCardsWindow(QWidget):
         badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
         role = "内置模型"
         if self.kind == "asr":
-            if active == "dual":
-                role = "双开 · 实时识别" if card["id"] == "default" else "双开 · 收尾复核"
-            elif active == card["id"]:
+            if active == card["id"]:
                 role = "使用中"
-        selected = active in (card["id"], "dual")
+        selected = active == card["id"]
         set_inline_status(badge, role, "good" if selected else "neutral")
         top.addWidget(badge)
         box.addLayout(top)
 
         box.addWidget(_label(card["source"], "muted", wrap=True))
         if card.get("description"):
-            box.addWidget(_label("模型描述：" + card["description"], "muted", wrap=True))
+            features = QLabel("<br>".join(
+                f"<span style='color:{COLORS['ACCENT']}; font-weight:600'>{escape(line)}</span>"
+                for line in str(card["description"]).splitlines()
+            ))
+            features.setAccessibleName("支持的功能"
+                                      + card["description"].replace("\n", "；"))
+            features.setObjectName("modelFeatures")
+            features.setTextFormat(Qt.TextFormat.RichText)
+            features.setWordWrap(True)
+            box.addWidget(features)
         if self.kind == "llm":
             mode = card.get("cleanup_mode", "raw")
             title = CLEANUP_MODES.get(mode, CLEANUP_MODES["raw"])
@@ -332,8 +325,8 @@ class ModelCardsWindow(QWidget):
             edit.clicked.connect(lambda _=False, c=card: self._edit_card(c))
             row.addWidget(edit)
         else:
-            use = QPushButton("单独启用")
-            use.setAccessibleName("单独启用 " + card["name"])
+            use = QPushButton("使用中" if active == card["id"] else "启用")
+            use.setAccessibleName("启用 " + card["name"])
             use.setObjectName("secondaryButton")
             use.setEnabled(active != card["id"])
             use.clicked.connect(lambda _=False, mode=card["id"]: self._use_mode(mode))
