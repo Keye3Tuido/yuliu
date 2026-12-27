@@ -7,6 +7,10 @@ name: Android signed APK
         description: 'Check matching versions and notes (disable for independent platform builds)'
         type: boolean
         default: true
+      android_batch:
+        description: 'Optional draft batch tag for an Android update after a synchronized release'
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -21,7 +25,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Validate synchronized release before building
-        if: inputs.synchronized_release
+        if: inputs.synchronized_release && inputs.android_batch == ''
         run: python3 scripts/release_preflight.py
       - name: Prepare SDK and pinned speech header
         env:
@@ -128,3 +132,57 @@ jobs:
           if-no-files-found: error
           retention-days: 3
           compression-level: 0
+
+  android_batch:
+    if: github.repository_id == '1511673686' && github.ref == 'refs/heads/main' && inputs.android_batch != ''
+    needs: sign
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: android-signed
+          path: release
+      - name: Reuse verified Windows and macOS assets and stage an Android-only update
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.android_batch }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^batch-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{2,}$ ]]
+          test -s "docs/releases/$TAG.md"
+          python3 -c 'import sys; from scripts.release_preflight import available; available(sys.argv[1])' "$TAG"
+          source_tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          [[ "$source_tag" =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]]
+          source_sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$source_tag" --jq .sha)
+          version=${source_tag#v}
+          mac=$(PYTHONPATH=src python3 -c 'from yuliu import MACOS_VERSION; print(MACOS_VERSION)')
+          win=$(PYTHONPATH=src python3 -c 'from yuliu import WINDOWS_VERSION; print(WINDOWS_VERSION)')
+          test "$mac" = "$version"
+          test "$win" = "$version"
+          read -r android_version android_code <<< "$(python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          root = ET.parse("android/app/src/main/AndroidManifest.xml").getroot()
+          ns = "{http://schemas.android.com/apk/res/android}"
+          print(root.attrib[ns + "versionName"], root.attrib[ns + "versionCode"])
+          PY
+          )"
+          dpkg --compare-versions "$android_version" gt "$version"
+          apk="Yuliu-Android-v${android_version}-arm64.apk"
+          mkdir previous
+          gh release download "$source_tag" -p Yuliu-Windows-x64.exe -p Yuliu-macOS-arm64.zip -p platform-versions.json -D previous
+          (cd previous
+           gh api "repos/$GITHUB_REPOSITORY/releases/tags/$source_tag" --jq '.assets[] | select(.name=="platform-versions.json") | (.digest|ltrimstr("sha256:")) + "  platform-versions.json"' | sha256sum -c -
+           for name in Yuliu-Windows-x64.exe Yuliu-macOS-arm64.zip; do
+             jq -er --arg name "$name" --arg sha "$source_sha" --arg v "$version" '.platforms[] | select(.name==$name and .version==$v and .sourceCommit==$sha) | .sha256 + "  " + .name' platform-versions.json | sha256sum -c -
+           done)
+          mv release/Yuliu-Android-arm64.apk "release/$apk"
+          cp previous/Yuliu-Windows-x64.exe previous/Yuliu-macOS-arm64.zip release/
+          python3 scripts/prepare_release.py "$TAG" release --macos "$mac" "$source_sha" --windows "$win" "$source_sha" --android "$android_version" "$android_code" "$GITHUB_SHA"
+          gh release create "$TAG" --target "$GITHUB_SHA" --draft --title "语流 · Android $android_version" --notes-file "docs/releases/$TAG.md"
+          gh release upload "$TAG" "release/$apk" release/Yuliu-Windows-x64.exe release/Yuliu-macOS-arm64.zip release/platform-versions.json release/SHA256SUMS.txt
+          python3 -c 'import sys; from pathlib import Path; from scripts.release_preflight import verify_draft; verify_draft(sys.argv[1], sys.argv[2], Path("release"))' "$TAG" "$GITHUB_SHA"

@@ -20,6 +20,8 @@
 
 仅升级 Mac 且上一批为三端同版时，手动运行桌面工作流，启用 `build_macos`、关闭 `synchronized_release`，填写 `mac_batch`（如 `batch-2026-12-27-01`）。工作流仅在主仓库 main 上组装草稿：校验上一版清单和 Windows、Android 原包摘要，保留原包版本及来源提交，加入本次构建的 Mac 包。草稿五件校验通过后再核对并公开。
 
+仅升级 Android 且上一批为三端同版时，先只推进 AndroidManifest 的 `versionName` 与 `versionCode`，准备 `docs/releases/batch-YYYY-MM-DD-NN.md`，再手动运行 Android 签名工作流，关闭 `synchronized_release` 并填写 `android_batch`（如 `batch-2026-12-28-01`）。工作流复用上一批 vX.Y.Z 的 Windows、macOS 原包及摘要，加入本次正式签名 APK；草稿五件校验通过后再核对并公开为 Latest。
+
 三端同版本重建时，提交前先用 Python 3.11+ 执行 `python scripts/release_preflight.py v0.4.2 6 --remote`（替换目标标签和 Android versionCode）。检查三个平台版本、包元数据、发布说明和已有标签及草稿，任何失败先处理。此命令只读，分平台复用旧包的批次仍按下方清单核实。
 
 推送后先等同一提交的 CI 全绿，再触发桌面双平台及 Android 工作流。确认两次构建和发布工作流使用同一 main 提交。草稿校验只轮询读取，若上传后失败先核对已有草稿、五个附件及摘要，不重复创建或覆盖。
