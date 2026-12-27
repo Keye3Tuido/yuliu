@@ -18,6 +18,15 @@ public final class InputTest {
             assert EditorSession.begin() == session;
         }
 
+        Field(boolean ime, boolean report, int initialStart, int initialEnd) {
+            if (initialStart != initialEnd) value.replace(1, 1, "测试"); // keep trailing 乙 sentinel
+            start = lastStart = initialStart;
+            end = lastEnd = initialEnd;
+            session = EditorSession.start(this, () -> interruptions++, start, end, ime);
+            if (report) report();
+            assert EditorSession.begin() == session;
+        }
+
         void report() {
             int oldStart = lastStart, oldEnd = lastEnd;
             lastStart = start; lastEnd = end;
@@ -271,7 +280,9 @@ public final class InputTest {
         assert !unsupported.preview("不支持临时输入");
         assert unsupported.send("只写一次") && committed.toString().equals("只写一次");
         for (boolean ime : new boolean[]{false, true}) {
-            for (int[] positions : new int[][]{{-1,-1,-1,-1}, {1,3,-1,-1}, {2,2,1,2}}) {
+            // Unknown caret and foreign composition still fail closed; an ordinary
+            // initial selection is covered by selectionStreams() below.
+            for (int[] positions : new int[][]{{-1,-1,-1,-1}, {2,2,1,2}}) {
                 int[] writes = {0};
                 int a = positions[0], b = positions[1];
                 EditorSession s = EditorSession.start(text -> { writes[0]++; return true; }, () -> {}, a, b, ime);
@@ -368,6 +379,21 @@ public final class InputTest {
     }
 
 
+    private static void selectionStreams() {
+        for (boolean ime : new boolean[]{false, true}) {
+            Field f = new Field(ime, false, 1, 3); // "测试" is selected in "甲测试乙"
+            assert f.session.preview("你好");
+            f.report();
+            assert f.value.toString().equals("甲你好乙");
+            assert f.session.preview("你好啊");
+            f.report();
+            assert f.value.toString().equals("甲你好啊乙");
+            assert f.session.send("你好啊！");
+            f.report();
+            assert f.value.toString().equals("甲你好啊！乙");
+        }
+    }
+
     public static void main(String[] args) {
         StringBuilder field = new StringBuilder("甲乙");
         int[] cancel = {0};
@@ -407,6 +433,7 @@ public final class InputTest {
         ownershipLost();
         finalOnly();
         delayedFinal();
+        selectionStreams();
         System.out.println("PASS: IME composing, direct revisions, final translation, withdrawal and stale selection guards");
         System.out.println("PASS: direct insert, at most once, empty, cancel, focus switch, late finish, rejection and passwords");
     }

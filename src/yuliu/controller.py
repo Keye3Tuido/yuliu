@@ -75,7 +75,6 @@ class DictationController(QObject):
         self._inserted = ""
         self._preview = ""
         self._expected = 0
-        self._replace_initial = False
         self._frozen = True
         self._activation = ""
         self._target: CaretInfo | None = None
@@ -212,7 +211,7 @@ class DictationController(QObject):
         self._writing = self._contiguous_span = False
         self._focus_gap = None
         self._raw_prefix = self._preview_prefix = ""
-        info = self._read_focus()
+        info = self._streaming_target(self._read_focus())
         if not info.editable or info.secure:
             why = info.reason or "当前不在可编辑的输入框内"
             self.notice.emit("未开始：" + why, "warn")
@@ -250,15 +249,7 @@ class DictationController(QObject):
         self._pending_request = None
         self._pending_started_at = 0.0
         self._position_id = info.position_id
-        # A deliberate initial Mac selection may be typed over once. Never
-        # grant this permission to selections made while dictating.
-        self._replace_initial = (
-            getattr(self.input, "name", "") == "macos" and bool(info.token)
-            and not info.selection_blocked and not info.transient
-            and info.selection is not None and 0 <= info.selection[0] < info.selection[1]
-            and (info.text_length is None or info.selection[1] <= info.text_length)
-        )
-        self._writes_blocked = not (self._replace_initial or self._safe_insertion(info))
+        self._writes_blocked = not self._safe_insertion(info)
         self._llm_failures_this_session = 0
         self._last_level = 0.0
         self._metrics = {
@@ -308,10 +299,8 @@ class DictationController(QObject):
         self._set_state(LISTENING)
         if self._writes_blocked:
             self.notice.emit("选区不明确，暂时仅预览。", "warn")
-        elif self._replace_initial:
-            self.notice.emit("正在聆听，首次输入将替换选中文字。", "info")
         elif info.append_only:
-            self.notice.emit("输入框不提供选区信息，将在当前焦点持续追加输出，不回删。", "info")
+            self.notice.emit("当前焦点按追加方式流式输出，不回删已有文字。", "info")
         elif info.relative_caret:
             self.notice.emit("正在聆听，逐字核对光标并原位修正。", "info")
         elif info.insertion_index is None:
@@ -449,6 +438,30 @@ class DictationController(QObject):
         )
 
     @staticmethod
+    def _same_focus_token(target: CaretInfo, info: CaretInfo) -> bool:
+        if not target.token or not info.token:
+            return False
+        if info.token == target.token:
+            return True
+        # Windows uses a short foreground/focus prefix for append-only targets
+        # and appends a UIA runtime id once a precise caret is readable.
+        if target.append_only or info.append_only:
+            return (target.token.startswith(info.token + ":")
+                    or info.token.startswith(target.token + ":"))
+        return False
+
+    @staticmethod
+    def _streaming_target(info: CaretInfo) -> CaretInfo:
+        # A live selection is still a focus target. Type into it like ordinary
+        # keyboard input (the app decides whether that replaces the selection),
+        # but never track or backspace the selected text.
+        if (info.editable and not info.secure and info.selection is not None
+                and info.selection[0] != info.selection[1]):
+            return replace(info, selection=None, append_only=True,
+                           selection_blocked=False, collapsed=False, character_index=None)
+        return info
+
+    @staticmethod
     def _safe_insertion(info: CaretInfo) -> bool:
         if info.selection_blocked or not info.token:
             return False
@@ -491,8 +504,6 @@ class DictationController(QObject):
             logger.info("insert_not_applied generation=%s", self._generation)
 
     def _follow_editor(self, info: CaretInfo) -> bool:
-        if self._replace_initial and not self._matches_position(info):
-            self._replace_initial = False
         if info.transient and not info.secure:
             now = time.monotonic()
             if self._focus_gap is None:
@@ -509,9 +520,10 @@ class DictationController(QObject):
                 self.notice.emit("当前焦点暂不可写入，继续聆听；焦点恢复后继续输出。", "info")
             self._writes_blocked = True
             return True
+        info = self._streaming_target(info)
         self.anchor_changed.emit(info.x, info.y, info.height)
         self._resolve_insert(info)
-        if not self._replace_initial and not self._safe_insertion(info):
+        if not self._safe_insertion(info):
             self._writes_blocked = True
             self._target = info
             return True
@@ -681,23 +693,21 @@ class DictationController(QObject):
 
     def _matches_position(self, info: CaretInfo, *, after_write: bool = False) -> bool:
         target = self._target
-        if target is None or not target.token or info.token != target.token or not info.editable or info.secure:
+        if (target is None or not self._same_focus_token(target, info)
+                or not info.editable or info.secure):
             return False
         if info.selection_blocked:
             return False
-        if self._replace_initial:
-            return (not self._new_span and not info.transient and info.selection == target.selection
-                    and info.text_length == target.text_length)
+        if target.append_only:
+            # Append-only only needs the same focus; UIA/AX metadata may change
+            # between absent, collapsed and indexed caret representations.
+            return True
         if target.character_index is not None and target.selection is None:
             return (info.selection is None and info.collapsed
                     and info.character_index == self._expected)
         if target.selection is None:
             if info.selection is not None:
                 return False
-            if target.append_only:
-                # UIA may start reporting a collapsed caret index after the
-                # first write; append-only output is still valid and streams.
-                return info.append_only or info.collapsed
             if not (target.collapsed and info.collapsed):
                 return False
             if target.relative_caret and not info.relative_caret:
@@ -802,7 +812,7 @@ class DictationController(QObject):
         # while draining the same final result. Publish the preview immediately.
         if self.state == FINALIZING and not terminal and not self._segment_output:
             return
-        untracked = (not self._replace_initial and self._target.insertion_index is None
+        untracked = (self._target.insertion_index is None
                      and not self._target.relative_caret)
         if not terminal and (self._segment_output or untracked):
             if self._llm_active():
@@ -854,10 +864,6 @@ class DictationController(QObject):
                 if plan.text:
                     previous = self._expected
                     before = self._confirmed_caret
-                    if self._replace_initial:
-                        self._replace_initial = False
-                        self._expected = self._target.selection[0]
-                        self._target = replace(self._target, selection=(self._expected, self._expected))
                     self.input.type_text(plan.text)
                     if self._target.insertion_index is not None:
                         self._expected += self._target.units(plan.text)

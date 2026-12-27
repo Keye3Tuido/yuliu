@@ -144,10 +144,11 @@ final class EditorSession {
         if (s == null || s.armed) return null;
         s.armed = true;
         s.anchor = s.start;
-        // EditorInfo supplies the initial caret; some editors only notify after a write.
+        // EditorInfo supplies the initial caret or selection start; some editors
+        // only notify after a write. A live selection still receives normal
+        // typing (the first write replaces it); never track or delete it.
         // Every subsequent direct edit still waits for a matching selection callback.
-        s.live = s.start >= 0 && s.start == s.end
-                && s.compStart == -1 && s.compEnd == -1;
+        s.live = s.start >= 0 && s.compStart == -1 && s.compEnd == -1;
         return s;
     }
 
@@ -186,7 +187,8 @@ final class EditorSession {
         if (!live) {
             if (text.isEmpty()) return done();
             // Only a rejected composing command with an unchanged, known caret
-            // permits a final insert. Never replace a selection or foreign composition.
+            // permits a final insert. Never replace a foreign composition; an
+            // initial selection is replaced by the first ordinary write above.
             if (start < 0 || start != end || compStart != -1 || compEnd != -1) return fail();
             return commit(text);
         }

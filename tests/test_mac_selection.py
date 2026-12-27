@@ -151,7 +151,7 @@ def test_ax_caret_selection_and_focus_are_independent():
     assert mac._as.reads.count("AXSelectedTextRange") == 1
     mac._as.attrs.update(AXSelectedTextRange=(3, 2), AXSelectedTextRanges=[(3, 2)])
     moved = mac.get_caret()
-    assert moved.selection == (3, 5) and moved.token == first.token
+    assert moved.selection is None and moved.append_only and moved.token == first.token
     assert mac.still_same(first)
     mac._as.element = object()
     assert not mac.still_same(first)
@@ -212,6 +212,8 @@ def test_real_pyobjc_cf_range_without_accessing_a_window():
     selected = ax.AXValueCreate(ax.kAXValueCFRangeType, (13, 2))
     mac = adapter(selected)
     mac._as.AXValueGetValue = ax.AXValueGetValue
-    assert mac.get_caret().selection == (13, 15)
+    assert mac._selection(mac._as, mac._as.element, selected) == (13, 15)
+    info = mac.get_caret()
+    assert info.editable and info.append_only and info.selection is None
     mac._as.attrs["AXSelectedTextRange"] = ax.AXValueCreate(ax.kAXValueCGPointType, (13, 2))
     assert mac.get_caret().selection is None

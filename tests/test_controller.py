@@ -265,7 +265,7 @@ def test_caret_moves_during_backspaces(env, monkeypatch):
     assert inp.text == "原始结" and c.state == LISTENING
 
 
-@pytest.mark.parametrize("selection,collapsed,expected", [((1, 2), False, ""), (None, False, ""), (None, True, "终稿")])
+@pytest.mark.parametrize("selection,collapsed,expected", [((1, 2), False, "终稿"), (None, False, ""), (None, True, "终稿")])
 def test_uncertain_caret_never_backspaces(env, selection, collapsed, expected):
     c, inp, _, _, _, _, _, previews, _ = env
     inp.info = replace(inp.info, selection=selection, collapsed=collapsed)
@@ -278,46 +278,46 @@ def test_uncertain_caret_never_backspaces(env, selection, collapsed, expected):
 
 
 @pytest.mark.parametrize("final_only", [False, True])
-def test_mac_initial_selection_replaced_once(env, final_only):
-    c, inp, *_ = env
-    inp.name = "macos"
+def test_live_selection_streams_as_append_only_focus_input(env, final_only):
+    c, inp, _, _, clock, *_ = env
     inp.text = "前win"
     inp.info = replace(inp.info, selection=(1, 4), text_length=4)
     type_text = inp.type_text
 
     def type_over_selection(text):
-        if inp.info.selection == (1, 4):
-            inp.text = "前"
+        selection = inp.info.selection
+        if selection is not None and selection[0] != selection[1]:
+            inp.text = inp.text[:selection[0]]
         type_text(text)
 
     inp.type_text = type_over_selection
     start(c)
-    assert inp.text == "前win"
+    assert c._target.append_only and not c._writes_blocked
     if not final_only:
         c._on_asr_update(c._generation, "初稿", False)
+        clock.advance(0.5)
+        c._on_tick()
         assert inp.text == "前初稿"
     c.request_toggle()
-    c._on_asr_update(c._generation, "终稿", True)
-    assert inp.text == "前终稿"
+    c._on_asr_update(c._generation, "初稿终稿", True)
+    assert inp.text == "前初稿终稿"
     assert inp.type_calls == (1 if final_only else 2)
 
 
-@pytest.mark.parametrize("change", ["range", "manual", "length", "blocked", "focus"])
-def test_mac_initial_selection_not_replaced_after_change(env, change):
-    c, inp, *_ = env
-    inp.name = "macos"
-    inp.info = replace(inp.info, selection=(0, 3), text_length=4)
+def test_manual_selection_midway_does_not_backspace(env, monkeypatch):
+    c, inp, _, _, clock, *_ = env
     start(c)
-    if change == "manual":
-        c._on_user_activity()
-    else:
-        updates = {"range": {"selection": (1, 3)}, "length": {"text_length": 5},
-                   "blocked": {"selection_blocked": True}, "focus": {"token": "another"}}
-        inp.info = replace(inp.info, **updates[change])
-    c._on_asr_update(c._generation, "预览", False)
-    c.request_toggle()
-    c._on_asr_update(c._generation, "预览", True)
-    assert inp.type_calls == 0
+    c._on_asr_update(c._generation, "第一段", False)
+    clock.advance(0.5)
+    c._on_tick()
+    assert inp.text == "第一段"
+    inp.delete_backward = lambda count: (_ for _ in ()).throw(AssertionError("must not delete"))
+    inp.info = replace(inp.info, selection=(0, 3))
+    c._on_asr_update(c._generation, "第一段接着", False)
+    clock.advance(0.5)
+    c._on_tick()
+    assert c.state == LISTENING
+    assert "接着" in inp.text
 
 def test_late_final_cannot_replace_after_same_field_jump(env):
     c, inp, _, _, _, _, _, previews, _ = env
@@ -579,7 +579,7 @@ def test_windows_moving_caret_keeps_capture_and_limits_revisions(env):
 
 
 def test_windows_change_editors_never_replays_old_text(env):
-    c, inp, capture, *_ = env
+    c, inp, capture, _, clock, *_ = env
     inp.name = "windows"
     start(c)
     c._on_asr_update(c._generation, "旧框", False)
@@ -588,12 +588,24 @@ def test_windows_change_editors_never_replays_old_text(env):
     c._on_tick()
     c._on_asr_update(c._generation, "旧框新框", False)
     assert inp.text == "新框" and not capture.stopped
+    type_text = inp.type_text
+
+    def type_over_selection(text):
+        selection = inp.info.selection
+        if selection is not None and selection[0] != selection[1]:
+            inp.text = inp.text[:selection[0]]
+        type_text(text)
+
+    inp.type_text = type_over_selection
     inp.info = replace(inp.info, selection=(0, 2))
     c._on_asr_update(c._generation, "旧框新框暂停", False)
-    assert inp.text == "新框" and c.state == LISTENING
-    inp.info = replace(inp.info, selection=(2, 2))
+    clock.advance(0.5)
+    c._on_tick()
+    assert inp.text == "暂停" and c.state == LISTENING
     c._on_asr_update(c._generation, "旧框新框暂停恢复", False)
-    assert inp.text == "新框恢复" and c.state == LISTENING
+    clock.advance(0.5)
+    c._on_tick()
+    assert inp.text == "暂停恢复" and c.state == LISTENING
 
 
 def test_windows_caret_jump_without_click_is_not_stop(env):
@@ -1008,6 +1020,23 @@ def test_focus_loss_mid_dictation_keeps_listening_and_resumes(env):
     clock.advance(0.5)
     c._on_tick()
     assert inp.text == "第二段"
+
+
+def test_append_only_accepts_precise_token_after_generic_start(env):
+    c, inp, _, _, clock, *_ = env
+    inp.info = CaretInfo(True, 100, 200, 24, "10:30", selection=None, append_only=True)
+    start(c)
+    c._on_asr_update(c._generation, "部分结果", False)
+    clock.advance(0.5)
+    c._on_tick()
+    assert inp.text == "部分结果"
+    inp.info = CaretInfo(True, 100, 200, 24, "10:30:uia:12,4", selection=None,
+                         collapsed=True, character_index=len(inp.text))
+    c._on_asr_update(c._generation, "部分结果继续", False)
+    clock.advance(0.5)
+    c._on_tick()
+    assert inp.text == "部分结果继续"
+    assert c.state == LISTENING
 
 
 def test_append_only_survives_uia_upgrade_to_character_index(env):

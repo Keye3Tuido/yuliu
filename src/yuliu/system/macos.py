@@ -307,7 +307,9 @@ class MacInput:
                 except Exception:
                     box = (120.0, 120.0, 24.0)
             x, y, height = box
-            if selection is None:
+            if selection is None or selection[0] != selection[1]:
+                # A live selection is still a focus target: stream appended text
+                # through normal typing, without tracking or rewriting the selection.
                 return self._generic_caret(token, role)
             return CaretInfo(True, x=int(round(x)), y=int(round(y)), height=int(round(height)),
                              token=token, control=str(role), selection=selection,
