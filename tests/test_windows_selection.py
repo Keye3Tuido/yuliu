@@ -123,6 +123,19 @@ def test_unreliable_editors_never_receive_window_messages(editor, case):
     user.SendMessageTimeoutW.assert_not_called()
 
 
+def test_windowscontrol_qq_style_focus_allows_terminal_append(editor):
+    backend, user, ctrl = editor
+    ctrl.ControlTypeName = "WindowsControl"
+    ctrl.ClassName = "Chrome_WidgetWin_1"
+    ctrl.NativeWindowHandle = 0
+    ctrl.GetRuntimeId = lambda: [20, 30, 4]
+    ctrl.GetPropertyValue = lambda prop: prop == "valuepattern" and False
+    ctrl.GetPattern = lambda pid: None
+    info = backend.get_caret()
+    assert info.editable and info.append_only
+    assert info.selection is None and not info.collapsed and not info.selection_blocked
+
+
 @pytest.mark.parametrize("prop", ["secure", "readonly"])
 def test_disallowed_field_skips_selection(editor, prop):
     backend, user, ctrl = editor
