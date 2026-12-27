@@ -84,7 +84,7 @@ PLAT="$SDK/platforms/android-35/android.jar"
 cd "$OUT"
 WORK=$(mktemp -d "$PWD/testrun.XXXXXXXX")
 mkdir -p "$WORK/classes" "$WORK/dex"
-javac --release 11 -encoding UTF-8 -cp "$PLAT" -d "$WORK/classes" "$SRC"/*.java "$T/PressTest.java" "$T/InputTest.java" "$T/ProofreadPromptTest.java" "$T/Smoke.java" "$T/ModelProbe.java"
+javac --release 11 -encoding UTF-8 -cp "$PLAT" -d "$WORK/classes" "$SRC"/*.java "$T/PressTest.java" "$T/InputTest.java" "$T/ProofreadPromptTest.java" "$T/Smoke.java" "$T/ModelProbe.java" "$T/ProbeActivity.java"
 java -ea -cp "$WORK/classes" io.yuliu.mobile.PressTest
 java -ea -cp "$WORK/classes:$PLAT" io.yuliu.mobile.InputTest
 java -ea -cp "$WORK/classes" io.yuliu.mobile.ProofreadPromptTest
@@ -97,7 +97,7 @@ java -ea -cp "$WORK/classes" io.yuliu.mobile.StreamCorrectionTest
 java -ea -cp "$WORK/classes" io.yuliu.mobile.ModelStateTest
 java -ea -cp "$WORK/classes" io.yuliu.mobile.ModelDownloadTest
 cd "$WORK"
-d8 --lib "$PLAT" --min-api 29 --output dex classes/io/yuliu/mobile/Smoke*.class classes/io/yuliu/mobile/ModelProbe*.class
+d8 --lib "$PLAT" --min-api 29 --output dex classes/io/yuliu/mobile/Smoke*.class classes/io/yuliu/mobile/ModelProbe*.class classes/io/yuliu/mobile/ProbeActivity*.class
 aapt2 link -I "$PLAT" --manifest "$T/AndroidManifest.xml" -A ../assets -o smoke.apk
 cd dex; zip -q -0 ../smoke.apk classes.dex; cd ..
 zipalign -f 4 smoke.apk packed.apk

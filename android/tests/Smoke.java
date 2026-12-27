@@ -22,7 +22,7 @@ public final class Smoke extends Instrumentation {
     private CountDownLatch allowCapture;
 
     private String probe="";
-    public void onCreate(Bundle extras) { super.onCreate(extras); probe=extras==null?"":extras.getString("models",""); start(); }
+    public void onCreate(Bundle extras) { super.onCreate(extras); probe=extras==null?"":extras.getString("models",""); android.util.Log.i("YuliuSmoke","onCreate probe="+probe); start(); }
     private static Object field(Object obj, String key) {
         try { Field f=obj.getClass().getDeclaredField(key);f.setAccessible(true);return f.get(obj); }
         catch (ReflectiveOperationException e) { throw new AssertionError(e); }
@@ -218,14 +218,19 @@ public final class Smoke extends Instrumentation {
     }
     @Override public void onStart(){
         Bundle out=new Bundle();int code=Activity.RESULT_CANCELED;
+        android.util.Log.i("YuliuSmoke","onStart");
         try{
             boolean liveAudio="acoustic".equals(probe) || "soundbox".equals(probe);
             if (!liveAudio && !probe.isEmpty()) { ModelProbe.run(this,probe,report); code=Activity.RESULT_OK; return; }
             ModelLibrary choices=new ModelLibrary(getTargetContext());
             require(ModelLibrary.DEFAULT.equals(choices.selected(ModelLibrary.ASR)) && ModelLibrary.DEFAULT.equals(choices.selected(ModelLibrary.FIX)),"requires default offline models");
+            android.util.Log.i("YuliuSmoke","models default ok");
             target=getTargetContext();
+            android.util.Log.i("YuliuSmoke","starting activity");
             page=startActivitySync(new Intent(target,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            android.util.Log.i("YuliuSmoke","activity started");
             until("activity not focused",6500,()->page.hasWindowFocus());
+            android.util.Log.i("YuliuSmoke","activity focused");
             until("automatic model preparation",120000,()->ModelFiles.running==null);
             long t=SystemClock.elapsedRealtime();
             runOnMainSync(()->target.startForegroundService(new Intent(target, DictationService.class)));
