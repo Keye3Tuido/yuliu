@@ -150,7 +150,7 @@ public final class MainActivity extends Activity {
             boolean direct=inputState==HomeState.Input.CONNECTED;
             ModelFiles transfer=ModelFiles.running;
             boolean preparing=transfer!=null && transfer.automatic;
-            HomeState state=HomeState.resolve(transfer!=null,DictationService.starting,inputState,overlay,audio,backgroundReady(),
+            HomeState state=HomeState.resolve(transfer!=null,DictationService.starting,inputState,overlay,audio,
                     library.ready(ModelLibrary.ASR,library.selected(ModelLibrary.ASR)),DictationService.modelFailed,
                     live() ? DictationService.active.homeState() : null);
             String message=preparing ? "正在离线解压内置模型，请等待底部任务完成或取消后重试。"
@@ -463,24 +463,6 @@ public final class MainActivity extends Activity {
         permission(perm, "麦克风", () -> allowed(Manifest.permission.RECORD_AUDIO), v -> ask(Manifest.permission.RECORD_AUDIO, 31));
         if (Build.VERSION.SDK_INT >= 33) permission(perm, "通知（可选）",
                 () -> allowed(Manifest.permission.POST_NOTIFICATIONS), v -> ask(Manifest.permission.POST_NOTIFICATIONS, 32));
-        LinearLayout battery=panel(page,false,false,14);
-        text(battery,"后台启动（必需）",18,TEXT,true,0);
-        text(battery,HomeState.BACKGROUND.help,14,MUTED,false,10);
-        TextView checked=text(battery,"",14,ACCENT,true,8);
-        add(battery,action(this,"打开语流应用详情",v->openSettings(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)),10,false);
-        add(battery,action(this,"查看电池设置",v->batterySettings()),8,false);
-        TextView confirm=action(this,"我已检查并允许后台运行",v->{
-            if (restricted()) { hint("系统仍限制后台运行，请先解除限制"); return; }
-            getPreferences(0).edit().putBoolean("backgroundChecked",true).apply();
-            sync();
-        });
-        add(battery,confirm,8,false);
-        bindings.add(()->{
-            boolean ready=backgroundReady();
-            checked.setText(ready ? "已由你确认 · 系统仍可能回收服务" : restricted()
-                    ? "系统限制了后台运行，请先解除限制" : "需手动确认 · 放宽限制可能增加耗电");
-            confirm.setVisibility(ready ? View.GONE : View.VISIBLE);
-        });
         LinearLayout update = panel(page, false, false, 14);
         text(update, "软件更新", 18, TEXT, true, 0);
         text(update, "从 GitHub 检查 Android 正式版。确认后下载 APK，需手动安装。", 14, MUTED, false, 10);
@@ -544,12 +526,6 @@ public final class MainActivity extends Activity {
     }
 
     private void setup() { section = 2; display(); }
-    private boolean restricted() {
-        return getSystemService(android.app.ActivityManager.class).isBackgroundRestricted();
-    }
-    private boolean backgroundReady() {
-        return !restricted() && getPreferences(0).getBoolean("backgroundChecked",false);
-    }
     private boolean openSystemPage(Intent intent) {
         try { startActivity(intent); return true; }
         catch (ActivityNotFoundException | SecurityException unavailable) { return false; }
@@ -559,11 +535,6 @@ public final class MainActivity extends Activity {
         Intent detail=new Intent("android.settings.ACCESSIBILITY_DETAILS_SETTINGS")
                 .putExtra(Intent.EXTRA_COMPONENT_NAME,service);
         if (!openSystemPage(detail)) system(Settings.ACTION_ACCESSIBILITY_SETTINGS);
-    }
-    private void batterySettings() {
-        Intent power=new Intent("android.settings.VIEW_ADVANCED_POWER_USAGE_DETAIL",
-                Uri.fromParts("package",getPackageName(),null));
-        if (!openSystemPage(power)) openSettings(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
     }
     private void system(String action) {
         if (!openSystemPage(new Intent(action))) hint("请在系统设置中手动打开");
@@ -593,7 +564,6 @@ public final class MainActivity extends Activity {
         if (connection!=HomeState.Input.CONNECTED) { setup(); return; }
         if (!Settings.canDrawOverlays(this)) {openSettings(Settings.ACTION_MANAGE_OVERLAY_PERMISSION);return;}
         if (!allowed(Manifest.permission.RECORD_AUDIO)) {ask(Manifest.permission.RECORD_AUDIO,31);return;}
-        if (!backgroundReady()) { setup(); hint("请检查并确认后台启动设置"); return; }
         try {
             DictationService.starting=true; sync();
             startForegroundService(new Intent(this,DictationService.class));
