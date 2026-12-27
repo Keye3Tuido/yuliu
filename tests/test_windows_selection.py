@@ -130,7 +130,7 @@ def test_custom_role_without_text_pattern_uses_terminal_append(editor, role):
     ctrl.ClassName = "Chrome_WidgetWin_1"
     ctrl.NativeWindowHandle = 0
     ctrl.GetRuntimeId = lambda: [20, 30, 4]
-    ctrl.GetPropertyValue = lambda prop: False
+    ctrl.GetPropertyValue = lambda prop: None if prop == "readonly" else False
     ctrl.GetPattern = lambda pid: None
     info = backend.get_caret()
     assert info.editable and info.append_only
@@ -170,7 +170,7 @@ def test_uia_only_proves_single_collapsed_range(editor, count, comparison, colla
     info = backend.get_caret()
     assert info.editable and info.selection is None and info.collapsed is collapsed
     assert info.selection_blocked == (count > 0 and not collapsed)
-    assert not info.append_only
+    assert info.append_only == (count == 0)
     pattern.GetSelection.assert_called_once_with()
     if count == 1:
         rng.CompareEndpoints.assert_called_once_with(0, rng, 1)
@@ -291,7 +291,7 @@ def test_virtual_writable_control_without_range_allows_terminal_insert_only(edit
     ctrl.GetRuntimeId = lambda: [20, 30, 3]
     assert backend.get_caret().token != info.token
     ctrl.GetRuntimeId = lambda: []
-    assert not backend.get_caret().append_only
+    assert backend.get_caret().append_only
     user.SendMessageTimeoutW.assert_not_called()
 
 

@@ -404,12 +404,12 @@ class WindowsInput:
             # on a focused writable editor with a recheckable identity.
             identity = bool(runtime or (hwnd and hwnd == quick[2]))
             append_only = False
-            if not blocked and selection is None and not selections and identity and quick[2]:
-                # A generic Document may also be an ordinary read-only web page.
-                # Capability, not a per-app role whitelist: any focused, enabled,
-                # non-password and explicitly writable UIA control can accept
-                # one final append even when it exposes no text range.
-                append_only = text_readonly is False or quick[3] == quick[2] or read_only is False
+            if not blocked and selection is None and not selections:
+                # Do not require a standard control role or a readable range.
+                # Enabled, keyboard-focused, non-password controls are accepted
+                # unless the provider explicitly says that they are read-only.
+                # This is the generic end-of-dictation append path.
+                append_only = read_only is not True and text_readonly is not True
             if self._quick_prefix() != prefix:
                 return CaretInfo(False, transient=True, token=prefix, reason="读取光标时输入焦点已改变")
             if selection is not None and not blocked:
