@@ -517,8 +517,14 @@ class DictationController(QObject):
             self._pending_future.cancel()
             self._pending_future = self._pending_request = None
         # A blocked selection that recovers at the expected caret is still a
-        # contiguous span. Keep the preview word boundary in the inserted text.
-        self._contiguous_span = bool(self._inserted and self._matches_position(info))
+        # contiguous span. Windows may also return no selection while blocked,
+        # overwriting target metadata; use the saved expected caret to verify
+        # that this is the same field and the same insertion point.
+        same_target = self._target is not None and info.token == self._target.token
+        recovered = (not self._new_span and same_target
+                     and info.insertion_index is not None
+                     and info.insertion_index == self._expected)
+        self._contiguous_span = bool(self._inserted and (self._matches_position(info) or recovered))
         self._raw_prefix += self._transcript.raw
         self._retry_insert = False
         self._preview_prefix = self._preview

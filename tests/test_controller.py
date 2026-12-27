@@ -441,17 +441,22 @@ def test_tick_during_insert_does_not_split_same_field(env, monkeypatch):
     assert inp.text == "making you just"
 
 
-def test_windows_same_field_after_temporary_selection_block_keeps_english_space(env):
+@pytest.mark.parametrize("selection_lost", [False, True])
+def test_windows_same_field_after_temporary_selection_block_keeps_english_space(env, selection_lost):
     c, inp, _, _, _, _, _, previews, _ = env
     inp.name = "windows"
     start(c)
     c._on_asr_update(c._generation, "hello world", False)
     assert inp.text == "hello world"
-    inp.info = replace(inp.info, selection_blocked=True)
+    original = inp.info
+    blocked = replace(original, selection_blocked=True)
+    if selection_lost:
+        blocked = replace(blocked, selection=None, collapsed=False)
+    inp.info = blocked
     for _ in range(4):
         c._on_tick()
     assert c._writes_blocked
-    inp.info = replace(inp.info, selection_blocked=False)
+    inp.info = original
     c._on_tick()
     assert not c._writes_blocked
     c._on_asr_update(c._generation, "hello world again", False)
