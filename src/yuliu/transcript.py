@@ -448,6 +448,18 @@ class TranscriptState:
         tail = normalize_fragment(self.raw[self.corrected_len:], strip=False)
         return self._join(tail).strip()
 
+    @property
+    def stable_display(self) -> str:
+        """Text that will no longer be revised by incoming ASR hypotheses.
+
+        Append-only targets cannot backspace, so they stream this prefix (or
+        the model-corrected prefix) instead of the unstable tail.
+        """
+        if not self.raw:
+            return ""
+        tail = normalize_fragment(self.raw[self.corrected_len:self.stable_len], strip=False)
+        return self._join(tail).strip()
+
     def snapshot(self) -> dict[str, object]:
         return {
             "raw": self.raw,

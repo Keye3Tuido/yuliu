@@ -222,6 +222,38 @@ class MacInput:
         return CaretInfo(True, x=120, y=120, height=24, token=token,
                          control=str(role), append_only=True)
 
+    def _unreadable_focus_caret(self) -> CaretInfo:
+        # AX may expose no focused element (custom windows or some panels).
+        # The OS still routes synthetic keyboard events to the frontmost app.
+        if self._focus_element is not None:
+            self._focus_serial += 1
+        self._focus_element = None
+        pid = 0
+        try:
+            import AppKit  # type: ignore
+            app = AppKit.NSWorkspace.sharedWorkspace().frontmostApplication()
+            if app is not None:
+                pid = int(app.processIdentifier() or 0)
+        except Exception:
+            pid = 0
+        if pid <= 0:
+            try:
+                windows = self._quartz.CGWindowListCopyWindowInfo(
+                    self._quartz.kCGWindowListOptionOnScreenOnly,
+                    self._quartz.kCGNullWindowID,
+                ) or []
+                for info in windows:
+                    if int(info.get("kCGWindowLayer", 0)) != 0:
+                        continue
+                    candidate = int(info.get("kCGWindowOwnerPID", 0) or 0)
+                    if candidate > 0:
+                        pid = candidate
+                        break
+            except Exception:
+                pid = 0
+        token = f"front:{pid}:{self._focus_serial}"
+        return self._generic_caret(token, "AXUnknown")
+
     def get_caret(self) -> CaretInfo:
         if not self._load():
             return CaretInfo(False, reason=_missing_reason(ImportError()))
@@ -233,7 +265,7 @@ class MacInput:
         try:
             element = self._focused_element(as_mod)
             if element is None:
-                return CaretInfo(False, reason="没有可读取的输入焦点")
+                return self._unreadable_focus_caret()
             role = self._attr(as_mod, element, "AXRole")
             subrole = self._attr(as_mod, element, "AXSubrole")
             if subrole in _SECURE_ROLES or role in _SECURE_ROLES:

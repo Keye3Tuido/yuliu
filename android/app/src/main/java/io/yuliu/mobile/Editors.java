@@ -14,7 +14,7 @@ final class Editors {
     }
 
     static boolean writable(Context context, EditorInfo original, EditorInfo current) {
-        return original == current && allowed(current) && DictationService.active != null
+        return current != null && allowed(current) && DictationService.active != null
                 && DictationService.canRecord(context)
                 && !DictationService.active.locked();
     }
@@ -25,8 +25,8 @@ final class Editors {
     }
 
     static boolean allowed(EditorInfo info) {
-        if (info == null || info.packageName == null || info.packageName.isEmpty()) return false;
-        return accepts(info.inputType);
+        // Focus is the gate; do not require a package name or input-type class.
+        return info != null && accepts(info.inputType);
     }
 
     static boolean accepts(int type) {

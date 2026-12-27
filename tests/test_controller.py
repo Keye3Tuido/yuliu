@@ -189,16 +189,24 @@ def test_mac_same_field_survives_first_tick_refresh_and_write(env, mac_focus, ac
     assert controller._refresh_target()
 
 
-@pytest.mark.parametrize("attribute, value", [
-    ("identity", None), ("subrole", "AXSecureTextField"),
-])
-def test_mac_unsafe_focus_stops_before_insertion(env, mac_focus, attribute, value):
+def test_mac_secure_focus_stops_before_insertion(env, mac_focus):
     controller, inp, *_ = env
     start(controller)
-    setattr(mac_focus, attribute, value)
+    mac_focus.subrole = "AXSecureTextField"
     controller._on_asr_update(controller._generation, "不能写入", False)
     assert controller.state == IDLE
     assert inp.text == ""
+
+
+def test_mac_unreadable_ax_focus_still_streams_to_frontmost(env, mac_focus):
+    controller, inp, _, _, clock, *_ = env
+    start(controller)
+    mac_focus.identity = None
+    controller._on_asr_update(controller._generation, "仍要写入", False)
+    assert controller.state == LISTENING
+    clock.advance(0.5)
+    controller._on_tick()
+    assert inp.text == "仍要写入"
 
 
 @pytest.mark.parametrize("attribute, value", [("enabled", False), ("writable", False)])
@@ -962,19 +970,78 @@ def test_windows_relative_caret_revises_then_stops_on_manual_jump(env, monkeypat
 
 
 @pytest.mark.parametrize("blocked", [False, True])
-def test_windows_without_range_provider_commits_once_unless_selection_change(env, blocked):
+def test_windows_without_range_provider_streams_while_focused(env, blocked):
     c, inp, _, _, clock, *_ = env
-    inp.info = replace(inp.info, selection=None, append_only=True)
+    inp.info = replace(inp.info, selection=None, append_only=True, selection_blocked=blocked)
     start(c)
     c._on_asr_update(c._generation, "部分结果", False)
     clock.advance(0.5)
     c._on_tick()
-    assert not inp.text
+    assert inp.text == ("" if blocked else "部分结果")
+    if blocked:
+        return
     c.request_toggle()
-    inp.info = replace(inp.info, selection_blocked=blocked)
-    c._on_asr_update(c._generation, "完整结果", True)
-    assert inp.text == ("" if blocked else "完整结果")
-    assert inp.type_calls == int(not blocked)
+    c._on_asr_update(c._generation, "部分结果完整内容", True)
+    assert inp.text == "部分结果完整内容"
+    assert inp.type_calls == 2
+
+
+def test_append_only_revision_never_backspaces(env):
+    c, inp, _, _, clock, *_ = env
+    inp.info = replace(inp.info, selection=None, append_only=True)
+    start(c)
+    c._on_asr_update(c._generation, "第一段内容", False)
+    clock.advance(0.5)
+    c._on_tick()
+    assert inp.text == "第一段内容"
+    inp.delete_backward = lambda count: (_ for _ in ()).throw(AssertionError("must not delete"))
+    c.request_toggle()
+    c._on_asr_update(c._generation, "完全不同", True)
+    assert inp.text == "第一段内容"
+    assert c.state == IDLE
+
+
+def test_switch_focus_midway_streams_to_new_append_only_target(env):
+    c, inp, _, _, clock, *_ = env
+    start(c)
+    c._on_asr_update(c._generation, "第一段", False)
+    clock.advance(0.5)
+    c._on_tick()
+    assert inp.text == "第一段"
+    # Focus moves mid-dictation to another app's append-only editor (e.g. QQ).
+    inp.text = ""
+    inp.info = CaretInfo(True, 50, 60, 24, "789:999:qq", selection=None, append_only=True)
+    clock.advance(0.1)
+    c._on_tick()
+    assert c.state == LISTENING
+    c._on_asr_update(c._generation, "第一段第二段", False)
+    clock.advance(0.5)
+    c._on_tick()
+    assert inp.text == "第二段"
+
+
+def test_append_only_streams_model_corrected_fragments(env):
+    c, inp, _, _, clock, *_ = env
+    inp.info = replace(inp.info, selection=None, append_only=True)
+    corrector = FakeCorrector()
+    c.set_corrector(corrector, ready=True)
+    start(c)
+    c._on_asr_update(c._generation, "我们在座项目汇报，", False)
+    assert inp.text == ""
+    clock.advance(0.2)
+    c._on_tick()
+    assert wait_until(lambda: c._pending_future is not None and c._pending_future.done())
+    clock.advance(0.05)
+    c._on_tick()
+    assert inp.text == "我们在做项目汇报，"
+    c._on_asr_update(c._generation, "我们在座项目汇报，然后开始测试。", False)
+    clock.advance(0.2)
+    c._on_tick()
+    assert wait_until(lambda: c._pending_future is not None and c._pending_future.done())
+    clock.advance(0.05)
+    c._on_tick()
+    assert inp.text == "我们在做项目汇报，然后开始测试。"
+    assert inp.type_calls == 2
 
 
 def test_long_translation_publishes_in_order_with_per_segment_budget(env, monkeypatch):

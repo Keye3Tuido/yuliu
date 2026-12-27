@@ -311,7 +311,7 @@ class DictationController(QObject):
         elif self._replace_initial:
             self.notice.emit("正在聆听，首次输入将替换选中文字。", "info")
         elif info.append_only:
-            self.notice.emit("输入框不提供选区信息，结束后只写入一次，不回删。", "info")
+            self.notice.emit("输入框不提供选区信息，将在当前焦点持续追加输出，不回删。", "info")
         elif info.relative_caret:
             self.notice.emit("正在聆听，逐字核对光标并原位修正。", "info")
         elif info.insertion_index is None:
@@ -783,13 +783,14 @@ class DictationController(QObject):
                 return
         if self._writes_blocked or self._new_span or self._target is None:
             return
+        # Append-only targets have no selection to backspace safely, but they
+        # still stream: append each newly stable/corrected suffix as it arrives.
+        if self._target.append_only:
+            self._apply_append_desired(state, terminal=terminal)
+            return
         # Do not backspace the visible suffix for every intermediate correction
         # while draining the same final result. Publish the preview immediately.
         if self.state == FINALIZING and not terminal and not self._segment_output:
-            return
-        # Translation can expand a short sentence into hundreds of characters.
-        # Commit completed segments instead of erasing the entire pending source.
-        if self._target.append_only and not terminal:
             return
         untracked = (not self._replace_initial and self._target.insertion_index is None
                      and not self._target.relative_caret)
@@ -877,6 +878,57 @@ class DictationController(QObject):
         self._metrics["backspaces"] = int(self._metrics.get("backspaces", 0)) + plan.backspaces
         self._metrics["characters"] = len(desired)
 
+
+    def _apply_append_desired(self, state, *, terminal: bool) -> None:
+        # Stream only text that will not be revised later: accepted model
+        # corrections while the local model is active, otherwise the stable
+        # ASR prefix. The final pass appends whatever remains.
+        if terminal:
+            desired = state.display
+        elif self._llm_active():
+            desired = state.corrected
+        else:
+            desired = state.stable_display
+        if desired == self._inserted:
+            return
+        if desired.startswith(self._inserted):
+            suffix = desired[len(self._inserted):]
+        elif len(desired) > len(self._inserted):
+            # ASR revised text that was already written. Without a selection it
+            # cannot be rewritten; keep the visible prefix and append the new
+            # tail beyond the written length rather than duplicating it.
+            suffix = desired[len(self._inserted):]
+        else:
+            return
+        if not suffix:
+            return
+        if not self._confirm_position():
+            self._position_lost()
+            return
+        write_started = time.monotonic()
+        self._hotkeys.begin_injection()
+        self._writing = True
+        try:
+            self.input.type_text(suffix)
+            if not self._confirm_position(after_write=True):
+                self._position_lost()
+                return
+        except Exception as exc:
+            logger.warning("input_injection_failed type=%s", type(exc).__name__)
+            if self.state == LISTENING:
+                self._new_span = True
+                self.notice.emit("本段写入失败，继续听写。可从主窗口复制结果。", "warn")
+            else:
+                self._block_final_writes("写入失败，请从主窗口复制结果。", "warn")
+            return
+        finally:
+            self._writing = False
+            self._hotkeys.end_injection()
+            if self.state == FINALIZING:
+                self._metrics["tail_write_ms"] += (time.monotonic() - write_started) * 1000
+        self._inserted = desired
+        self._metrics["insertions"] = int(self._metrics.get("insertions", 0)) + 1
+        self._metrics["characters"] = len(desired)
 
     def _maybe_finalize(self) -> None:
         if self.state != FINALIZING or self._transcript is None or not self._final_event_received:

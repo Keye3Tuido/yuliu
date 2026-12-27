@@ -314,7 +314,9 @@ class WindowsInput:
         if quick is None:
             return ""
         fg, _pid, focus, _caret = quick
-        return f"{fg}:{focus}"
+        # Keyboard input goes to the foreground window even without a focused
+        # child control (e.g. a custom canvas); use the foreground hwnd then.
+        return f"{fg}:{focus or fg}"
 
     # -- permissions -----------------------------------------------------
     def permissions_ok(self) -> tuple[bool, str]:
@@ -329,7 +331,7 @@ class WindowsInput:
     # -- editability / caret --------------------------------------------
     def _generic_caret(self, prefix: str, ctrl: object = None) -> CaretInfo:
         # The OS says this window owns keyboard focus. UIA is only advisory:
-        # write the final result once at that focus, without backspacing.
+        # stream appended text at that focus without ever backspacing.
         x, y, height = 120, 120, 24
         if ctrl is not None:
             try:
@@ -345,9 +347,11 @@ class WindowsInput:
         quick = self._quick()
         if quick is None:
             return CaretInfo(False, reason="没有前台窗口")
-        if not quick[2]:
-            return CaretInfo(False, reason="当前窗口没有键盘焦点")
-        prefix = f"{quick[0]}:{quick[2]}"
+        fg, _pid, focus, _caret = quick
+        # Never reject a foreground window for lacking a child focus control or
+        # an editable role: text is sent to whatever currently owns focus.
+        target = focus or fg
+        prefix = f"{fg}:{target}"
         try:
             import uiautomation as auto
         except Exception:
@@ -381,7 +385,7 @@ class WindowsInput:
             selection = None
             blocked = False
             try:
-                selection = _native_selection(hwnd, quick[2])
+                selection = _native_selection(hwnd, target)
             except Exception:
                 blocked = True
             selections = []
@@ -412,7 +416,7 @@ class WindowsInput:
             # No selection provider is different from a provider reporting a
             # selection or failing. Only allow the controller a one-shot commit
             # on a focused writable editor with a recheckable identity.
-            identity = bool(runtime or (hwnd and hwnd == quick[2]))
+            identity = bool(runtime or (hwnd and hwnd == target))
             append_only = False
             if not blocked and selection is None and not selections:
                 # Do not require a standard control role or a readable range.

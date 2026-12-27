@@ -122,10 +122,10 @@ def test_unreliable_editors_never_receive_window_messages(editor, case):
     else:
         ctrl.ClassName = "Chrome_RenderWidgetHostHWND"
     info = backend.get_caret()
+    assert info.editable and info.selection is None
     if case == "no_focus":
-        assert not info.editable
-    else:
-        assert info.editable and info.selection is None
+        # No focused child: keyboard input still goes to the foreground window.
+        assert info.append_only
     user.SendMessageTimeoutW.assert_not_called()
 
 
@@ -360,6 +360,9 @@ def test_selection_errors_use_terminal_fallback_and_quick_focus_is_authoritative
     ctrl.HasKeyboardFocus = False
     assert backend.get_caret().editable
     backend._quick.return_value = (10, 20, 0, 30)
+    info = backend.get_caret()
+    assert info.editable and info.append_only
+    backend._quick.return_value = None
     assert not backend.get_caret().editable
 
 
