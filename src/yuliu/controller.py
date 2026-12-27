@@ -516,8 +516,9 @@ class DictationController(QObject):
         if self._pending_future is not None:
             self._pending_future.cancel()
             self._pending_future = self._pending_request = None
-        self._contiguous_span = bool(self._inserted and not self._writes_blocked
-                                     and self._matches_position(info))
+        # A blocked selection that recovers at the expected caret is still a
+        # contiguous span. Keep the preview word boundary in the inserted text.
+        self._contiguous_span = bool(self._inserted and self._matches_position(info))
         self._raw_prefix += self._transcript.raw
         self._retry_insert = False
         self._preview_prefix = self._preview
