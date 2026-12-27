@@ -327,30 +327,43 @@ class WindowsInput:
         return
 
     # -- editability / caret --------------------------------------------
+    def _generic_caret(self, prefix: str, ctrl: object = None) -> CaretInfo:
+        # The OS says this window owns keyboard focus. UIA is only advisory:
+        # write the final result once at that focus, without backspacing.
+        x, y, height = 120, 120, 24
+        if ctrl is not None:
+            try:
+                box = ctrl.BoundingRectangle
+                x, y = int(box.left) + 24, int(box.top) + 12
+                height = max(24, min(48, int(box.bottom - box.top)))
+            except Exception:
+                pass
+        return CaretInfo(True, x=x, y=y, height=height, token=prefix, append_only=True)
+
     def get_caret(self) -> CaretInfo:
         self._native_target = 0
         quick = self._quick()
         if quick is None:
             return CaretInfo(False, reason="没有前台窗口")
+        if not quick[2]:
+            return CaretInfo(False, reason="当前窗口没有键盘焦点")
         prefix = f"{quick[0]}:{quick[2]}"
         try:
             import uiautomation as auto
         except Exception:
-            return CaretInfo(False, token=prefix, reason="缺少 Windows UIAutomation 支持，请重新运行安装脚本")
+            return self._generic_caret(prefix)
         try:
             ctrl = auto.GetFocusedControl()
-        except Exception as exc:
-            return CaretInfo(False, transient=True, token=prefix, reason=f"无法读取当前输入焦点（{type(exc).__name__}）")
+        except Exception:
+            return self._generic_caret(prefix)
         if ctrl is None:
-            return CaretInfo(False, transient=True, token=prefix, reason="没有可读取的输入焦点")
+            return self._generic_caret(prefix)
         try:
             role = str(ctrl.ControlTypeName)
             class_name = str(ctrl.ClassName)
             control_label = f"{role}:{class_name}"
-            if not bool(ctrl.IsEnabled):
-                return CaretInfo(False, token=prefix, control=control_label, reason="当前焦点控件已禁用")
-            if not ctrl.HasKeyboardFocus:
-                return CaretInfo(False, transient=True, token=prefix, control=control_label, reason="键盘焦点不在可编辑控件上")
+            if not bool(ctrl.IsEnabled) or not ctrl.HasKeyboardFocus:
+                return self._generic_caret(prefix, ctrl)
             pid = auto.PropertyId
             password = bool(self._prop(ctrl, pid.IsPasswordProperty, True))
             if password:
@@ -409,14 +422,16 @@ class WindowsInput:
                 append_only = True
             if self._quick_prefix() != prefix:
                 return CaretInfo(False, transient=True, token=prefix, reason="读取光标时输入焦点已改变")
-            if selection is not None and not blocked:
+            if blocked:
+                return self._generic_caret(prefix, ctrl)
+            if selection is not None:
                 self._native_target = hwnd
             return CaretInfo(True, x=x, y=y, height=height, token=token,
                              control=control_label, selection=selection, collapsed=collapsed,
                              selection_blocked=blocked, append_only=append_only,
                              position_id=position, position_step=step, character_index=index)
-        except Exception as exc:
-            return CaretInfo(False, transient=True, token=prefix, reason=f"读取输入框状态失败（{type(exc).__name__}）")
+        except Exception:
+            return self._generic_caret(prefix, ctrl)
 
     @staticmethod
     def _prop(ctrl: object, property_id: object, default: object) -> object:

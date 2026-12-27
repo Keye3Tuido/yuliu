@@ -65,8 +65,11 @@ def test_native_selection_uses_full_offsets(editor, name, start, end):
         return 1
     user.SendMessageTimeoutW.side_effect = query
     info = backend.get_caret()
-    assert info.editable and info.selection == (start, end)
-    assert info.selection_blocked == (start != end)
+    assert info.editable
+    if start == end:
+        assert info.selection == (start, end) and not info.selection_blocked
+    else:
+        assert info.append_only and info.selection is None and not info.selection_blocked
     hwnd, message, _, _, flags, timeout, _ = user.SendMessageTimeoutW.call_args.args
     assert (hwnd, message) == (30, 0xB0)
     assert flags & 2 and 0 < timeout <= 100
@@ -102,7 +105,7 @@ def test_unconfirmed_selection_is_not_a_zero_caret(editor, case):
     user.SendMessageTimeoutW.side_effect = query
     info = backend.get_caret()
     assert info.editable and info.selection is None
-    assert info.selection_blocked and not info.append_only
+    assert info.append_only and not info.selection_blocked
 
 
 @pytest.mark.parametrize("case", ["ansi", "virtual", "mismatch", "no_focus", "unknown_class"])
@@ -119,7 +122,10 @@ def test_unreliable_editors_never_receive_window_messages(editor, case):
     else:
         ctrl.ClassName = "Chrome_RenderWidgetHostHWND"
     info = backend.get_caret()
-    assert info.editable and info.selection is None
+    if case == "no_focus":
+        assert not info.editable
+    else:
+        assert info.editable and info.selection is None
     user.SendMessageTimeoutW.assert_not_called()
 
 
@@ -179,8 +185,8 @@ def test_uia_only_proves_single_collapsed_range(editor, count, comparison, colla
     ctrl.GetTextPattern = lambda: pattern
     info = backend.get_caret()
     assert info.editable and info.selection is None and info.collapsed is collapsed
-    assert info.selection_blocked == (count > 0 and not collapsed)
-    assert info.append_only == (count == 0)
+    assert not info.selection_blocked
+    assert info.append_only == (not collapsed)
     pattern.GetSelection.assert_called_once_with()
     if count == 1:
         rng.CompareEndpoints.assert_called_once_with(0, rng, 1)
@@ -224,7 +230,7 @@ def test_wrapped_uia_range_compares_raw_com_interfaces(editor):
     assert backend.get_caret().relative_caret
     assert backend.get_caret().position_step == 0
     raw.length = 1
-    assert backend.get_caret().selection_blocked
+    assert backend.get_caret().append_only
 
 
 def test_generic_text_pattern_and_marker_ignore_visual_movement(editor):
@@ -280,7 +286,7 @@ def test_text_pattern2_uses_inherited_selection_not_just_active_caret(editor):
     auto.TextPattern = Mock(return_value=SimpleNamespace(GetSelection=lambda: [rng]))
     assert backend.get_caret().collapsed
     rng.CompareEndpoints.return_value = -1
-    assert backend.get_caret().selection_blocked
+    assert backend.get_caret().append_only
     auto.TextPattern.assert_called_with(com)
     com.GetCaretRange.assert_not_called()
     rng.GetText.assert_not_called()
@@ -305,11 +311,11 @@ def test_virtual_writable_control_without_range_allows_terminal_insert_only(edit
     user.SendMessageTimeoutW.assert_not_called()
 
 
-@pytest.mark.parametrize("code,allowed", [
-    (0x80004001, True), (-2147467262, True), (0x80040204, True),
-    (0x80070005, False), (0x80040201, False), (0x80004005, False),
+@pytest.mark.parametrize("code", [
+    0x80004001, -2147467262, 0x80040204,
+    0x80070005, 0x80040201, 0x80004005,
 ])
-def test_document_without_value_pattern_distinguishes_missing_and_failed_selection(editor, code, allowed):
+def test_document_without_value_pattern_uses_terminal_append_on_any_selection_error(editor, code):
     backend, _, ctrl = editor
     ctrl.ControlTypeName = "DocumentControl"
     ctrl.ClassName = "RichEditBox"
@@ -320,7 +326,7 @@ def test_document_without_value_pattern_distinguishes_missing_and_failed_selecti
     pattern.DocumentRange.GetAttributeValue.return_value = False
     ctrl.GetTextPattern = lambda: pattern
     info = backend.get_caret()
-    assert info.append_only is allowed and info.selection_blocked is not allowed
+    assert info.editable and info.append_only and not info.selection_blocked
     pattern.DocumentRange.GetText.assert_not_called()
     pattern.DocumentRange.GetAttributeValue.return_value = True
     pattern.GetSelection.side_effect = None
@@ -341,7 +347,7 @@ def test_document_without_uia_patterns_ignores_readonly_metadata(editor):
     assert backend.get_caret().editable
 
 
-def test_selection_error_and_focus_loss_never_become_terminal_fallback(editor):
+def test_selection_errors_use_terminal_fallback_and_quick_focus_is_authoritative(editor):
     backend, _, ctrl = editor
     ctrl.NativeWindowHandle = 0
     ctrl.GetRuntimeId = lambda: [7, 10]
@@ -350,8 +356,10 @@ def test_selection_error_and_focus_loss_never_become_terminal_fallback(editor):
     ctrl.ControlTypeName = "EditControl"
     ctrl.GetTextPattern = lambda: SimpleNamespace(GetSelection=Mock(side_effect=OSError()))
     info = backend.get_caret()
-    assert info.selection_blocked and not info.append_only
+    assert info.editable and info.append_only and not info.selection_blocked
     ctrl.HasKeyboardFocus = False
+    assert backend.get_caret().editable
+    backend._quick.return_value = (10, 20, 0, 30)
     assert not backend.get_caret().editable
 
 
