@@ -133,7 +133,7 @@ final class StreamCorrection {
         }
         if (pending!=null && pending.isDone()) collect();
         boolean pause=now-changedAt>=PAUSE_MS;
-        if (pending==null) schedule(pause ? raw.length() : stable,pause);
+        if (pending==null) schedule(pause ? raw.length() : stable,pause,false);
         return display();
     }
 
@@ -154,7 +154,7 @@ final class StreamCorrection {
                 || Character.isDigit(after) && ".,:/-".indexOf(before)>=0);
     }
 
-    private int split(int limit,boolean flush) {
+    private int split(int limit,boolean flush,boolean ending) {
         int max=Math.min(limit,consumed+LIMIT);
         if (max<=consumed) return consumed;
         if (max<raw.length() && Character.isLowSurrogate(raw.charAt(max))) max--;
@@ -166,15 +166,18 @@ final class StreamCorrection {
             if ("。！？!?；;".indexOf(ch)>=0 || ch=='.' && (i==raw.length() || Character.isWhitespace(raw.charAt(i)))) return i;
             if ("，、,".indexOf(ch)>=0) phrase=i;
         }
-        if (flush && max==raw.length()) return max;
+        // A live pause flush may wait for a full MIN-length fragment unless it
+        // is translating or the utterance is ending; tiny fragments give the
+        // local proofreader no context and usually come back unchanged.
+        if (flush && max==raw.length() && (ending || translating || max-consumed>=MIN)) return max;
         if (phrase>consumed) return phrase;
         if (safe-consumed>=MIN) return safe;
         // An exceptionally long token still cannot exceed the model input budget.
         return limit-consumed>=LIMIT ? max : consumed;
     }
 
-    private void schedule(int limit,boolean flush) {
-        end=split(limit,flush);
+    private void schedule(int limit,boolean flush,boolean ending) {
+        end=split(limit,flush,ending);
         if (end==consumed) return;
         String source=raw.substring(consumed,end).trim();
         if (source.codePoints().noneMatch(Character::isLetterOrDigit)) {
@@ -258,7 +261,7 @@ final class StreamCorrection {
             if (System.nanoTime()>=until) {
                 cancel(); fallback=true; return output+raw.substring(consumed);
             }
-            if (pending==null) schedule(raw.length(),true);
+            if (pending==null) schedule(raw.length(),true,true);
             if (pending!=null) {
                 try { pending.get(40,TimeUnit.MILLISECONDS); }
                 catch (TimeoutException wait) { continue; }

@@ -14,12 +14,15 @@ public final class StreamCorrectionTest {
     private static void pauseAndCorrection() throws Exception {
         List<String> seen=new ArrayList<>();
         StreamCorrection s=new StreamCorrection(worker,x->{seen.add(x);return x.replace("在座","在做");},false);
+        // A short pause must not send a 2-4 character fragment to the model.
         assert s.preview("我们在座",0).equals("我们在座");
-        s.preview("我们在座",349); drained(); assert seen.isEmpty();
-        s.preview("我们在座",350); drained();
-        assert s.preview("我们在座测试",360).equals("我们在做测试");
-        assert s.finish("我们在座测试",()->false,p->{}).equals("我们在做测试");
-        assert seen.equals(List.of("我们在座","测试")) : seen;
+        s.preview("我们在座",350); drained(); assert seen.isEmpty();
+        assert s.preview("我们在座",360).equals("我们在座");
+        String live="我们在座讨论项目安排并且确认下一步要做的事情";
+        s.preview(live,400); s.preview(live,750); drained();
+        assert s.preview(live,800).equals("我们在做讨论项目安排并且确认下一步要做的事情");
+        assert s.finish(live,()->false,p->{}).equals("我们在做讨论项目安排并且确认下一步要做的事情");
+        assert seen.equals(List.of(live)) : seen;
     }
 
     private static void latePunctuation() throws Exception {
@@ -200,13 +203,16 @@ public final class StreamCorrectionTest {
 
     private static void punctuationSeamsKeepOneStop() throws Exception {
         List<String> seen=new ArrayList<>();
-        StreamCorrection s=new StreamCorrection(worker,x->{seen.add(x);return x.equals("你好")?"你好。":"，"+x;},false);
-        s.preview("你好",0); s.preview("你好",350); drained();
-        assert s.preview("你好",360).equals("你好。");
+        StreamCorrection s=new StreamCorrection(worker,x->{
+            seen.add(x); return x.equals("第一段测试文本。") ? "你好。" : "，第二段测试文本。";
+        },false);
+        s.preview("第一段测试文本。",0); s.preview("第一段测试文本。",350); drained();
+        String live="第一段测试文本。第二段测试文本。";
+        assert s.preview(live,360).equals("你好。第二段测试文本。");
         seen.clear();
-        String result=s.finish("你好，世界。",()->false,p->{});
-        assert result.equals("你好。世界。") : result;
-        assert seen.equals(List.of("，世界。")) : seen;
+        String result=s.finish(live,()->false,p->{});
+        assert result.equals("你好。第二段测试文本。") : result;
+        assert seen.equals(List.of("第二段测试文本。")) : seen;
     }
 
     public static void main(String[] args) throws Exception {

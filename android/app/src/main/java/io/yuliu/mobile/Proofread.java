@@ -62,6 +62,13 @@ final class Proofread {
         return localChat(request, prompt, "");
     }
 
+    /** Base proofreading always carries the fixed correction rules as system context. */
+    static String correctionChat(String request) {
+        return "<|im_start|>system\n" + escapeChat(GUIDE) + "<|im_end|>\n"
+                + "<|im_start|>user\n" + escapeChat(request) + "<|im_end|>\n"
+                + "<|im_start|>assistant\n<think>\n\n</think>\n\n";
+    }
+
     static String localChat(String request, String prompt, String target) {
         // Native tokenization recognizes special tokens. Only this code may introduce role delimiters.
         String system = prompt.isEmpty() && target.isEmpty() ? ""
