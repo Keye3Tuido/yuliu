@@ -73,7 +73,12 @@ def local_mac_asset(tag, sha, digest):
 
 
 def verify_draft(tag, sha, folder):
-    names = {"Yuliu-Windows-x64.exe", "Yuliu-macOS-arm64.zip", f"Yuliu-Android-{tag}-arm64.apk",
+    # A per-platform batch tag differs from the unchanged Android version.
+    inventory = json.loads((folder / "platform-versions.json").read_text(encoding="utf-8"))
+    android = [p.get("name") for p in inventory.get("platforms", []) if p.get("platform") == "android"]
+    if len(android) != 1 or not isinstance(android[0], str) or not android[0].startswith("Yuliu-Android-v"):
+        raise ValueError("Expected exactly one Android asset name in the release inventory")
+    names = {"Yuliu-Windows-x64.exe", "Yuliu-macOS-arm64.zip", android[0],
              "platform-versions.json", "SHA256SUMS.txt"}
     expected = {}
     for name in names:
