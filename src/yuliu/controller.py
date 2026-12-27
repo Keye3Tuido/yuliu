@@ -5,6 +5,7 @@ import logging
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import replace
 from typing import Callable
 
 from PySide6.QtCore import QObject, QTimer, Signal, Slot
@@ -74,6 +75,7 @@ class DictationController(QObject):
         self._inserted = ""
         self._preview = ""
         self._expected = 0
+        self._replace_initial = False
         self._frozen = True
         self._activation = ""
         self._target: CaretInfo | None = None
@@ -248,7 +250,15 @@ class DictationController(QObject):
         self._pending_request = None
         self._pending_started_at = 0.0
         self._position_id = info.position_id
-        self._writes_blocked = not self._safe_insertion(info)
+        # A deliberate initial Mac selection may be typed over once. Never
+        # grant this permission to selections made while dictating.
+        self._replace_initial = (
+            getattr(self.input, "name", "") == "macos" and bool(info.token)
+            and not info.selection_blocked and not info.transient
+            and info.selection is not None and 0 <= info.selection[0] < info.selection[1]
+            and (info.text_length is None or info.selection[1] <= info.text_length)
+        )
+        self._writes_blocked = not (self._replace_initial or self._safe_insertion(info))
         self._llm_failures_this_session = 0
         self._last_level = 0.0
         self._metrics = {
@@ -298,6 +308,8 @@ class DictationController(QObject):
         self._set_state(LISTENING)
         if self._writes_blocked:
             self.notice.emit("选区不明确，暂时仅预览。", "warn")
+        elif self._replace_initial:
+            self.notice.emit("正在聆听，首次输入将替换选中文字。", "info")
         elif info.append_only:
             self.notice.emit("输入框不提供选区信息，结束后只写入一次，不回删。", "info")
         elif info.relative_caret:
@@ -479,6 +491,8 @@ class DictationController(QObject):
             logger.info("insert_not_applied generation=%s", self._generation)
 
     def _follow_editor(self, info: CaretInfo) -> bool:
+        if self._replace_initial and not self._matches_position(info):
+            self._replace_initial = False
         if info.transient and not info.secure:
             now = time.monotonic()
             if self._focus_gap is None:
@@ -492,7 +506,7 @@ class DictationController(QObject):
             return False
         self.anchor_changed.emit(info.x, info.y, info.height)
         self._resolve_insert(info)
-        if not self._safe_insertion(info):
+        if not self._replace_initial and not self._safe_insertion(info):
             self._writes_blocked = True
             self._target = info
             return True
@@ -659,6 +673,9 @@ class DictationController(QObject):
             return False
         if info.selection_blocked:
             return False
+        if self._replace_initial:
+            return (not self._new_span and not info.transient and info.selection == target.selection
+                    and info.text_length == target.text_length)
         if target.character_index is not None and target.selection is None:
             return (info.selection is None and info.collapsed
                     and info.character_index == self._expected)
@@ -751,7 +768,8 @@ class DictationController(QObject):
         # Commit completed segments instead of erasing the entire pending source.
         if self._target.append_only and not terminal:
             return
-        untracked = self._target.insertion_index is None and not self._target.relative_caret
+        untracked = (not self._replace_initial and self._target.insertion_index is None
+                     and not self._target.relative_caret)
         if not terminal and (self._segment_output or untracked):
             if self._llm_active():
                 desired = state.corrected
@@ -802,13 +820,17 @@ class DictationController(QObject):
                 if plan.text:
                     previous = self._expected
                     before = self._confirmed_caret
+                    if self._replace_initial:
+                        self._replace_initial = False
+                        self._expected = self._target.selection[0]
+                        self._target = replace(self._target, selection=(self._expected, self._expected))
                     self.input.type_text(plan.text)
                     if self._target.insertion_index is not None:
                         self._expected += self._target.units(plan.text)
                     if not self._confirm_position(after_write=True, previous=previous):
                         if (not terminal and self.state == LISTENING and not self._retry_insert
                                 and getattr(self.input, "name", "") == "macos"
-                                and before is not None and before.selection is not None):
+                                and before is not None and before.insertion_index is not None):
                             self._pending_insert = (before, desired, desired[:-len(plan.text)])
                             return
                         self._position_lost()

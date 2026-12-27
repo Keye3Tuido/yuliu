@@ -4,6 +4,47 @@ import pytest
 from yuliu.system.macos import MacInput
 
 
+@pytest.mark.parametrize("during", [True, False])
+def test_mac_stop_during_or_after_dictation_write(during):
+    ns = pytest.importorskip("AppKit")
+    q = pytest.importorskip("Quartz")
+    from yuliu.hotkeys import HotkeyManager
+    from yuliu.system.macos import MacHotkeys
+
+    mgr = HotkeyManager("shift+cmd+space")
+    mgr.set_session_active(True)
+    seen = []
+    mgr.toggle.connect(lambda: seen.append("toggle"))
+    mgr.user_activity.connect(lambda: seen.append("edit"))
+    listener = MacHotkeys(mgr._handle_press, mgr._handle_release, mgr._on_click, pytest.fail)
+    listener.ns, listener.quartz = ns, q
+    listener.mouse_mask = 0
+    listener.modifiers = {"cmd": ns.NSEventModifierFlagCommand, "shift": ns.NSEventModifierFlagShift}
+
+    def send(code, down, physical=False):
+        event = q.CGEventCreateKeyboardEvent(None, code, down)
+        q.CGEventSetFlags(event, 0)
+        if physical:
+            q.CGEventSetIntegerValueField(event, q.kCGEventSourceUnixProcessID, 0)
+            q.CGEventSetFlags(event, q.kCGEventFlagMaskCommand | q.kCGEventFlagMaskShift)
+        listener._dispatch(ns.NSEvent.eventWithCGEvent_(event))
+
+    mgr.begin_injection()
+    if not during:
+        mgr.end_injection()
+    send(49, True, physical=True)
+    send(0, True)  # Our Unicode and backspace events must not release modifiers.
+    send(0, False)
+    send(51, True)
+    send(51, False)
+    send(49, True, physical=True)
+    send(49, False, physical=True)
+    assert seen == ["toggle"]
+    if during:
+        mgr.end_injection()
+    send(49, True, physical=True)
+    assert seen == ["toggle", "toggle"]
+
 class FakeAX:
     kAXValueCFRangeType = 4
     kAXValueCGRectType = 3

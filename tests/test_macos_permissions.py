@@ -115,7 +115,7 @@ def test_mac_shortcuts_without_background_carbon_or_system_input(monkeypatch):
     mgr.user_activity.connect(lambda: actions.append("click"))
     assert mgr.start() and mgr.start() and len(events) == 1
     def send(kind, key=0, text="", flags=0):
-        events[0](SimpleNamespace(type=lambda: kind, keyCode=lambda: key,
+        events[0](SimpleNamespace(type=lambda: kind, keyCode=lambda: key, CGEvent=lambda: None,
                                   modifierFlags=lambda: flags, charactersIgnoringModifiers=lambda: text))
     combo = ns.NSEventModifierFlagCommand | ns.NSEventModifierFlagShift
     send(ns.NSEventTypeFlagsChanged, flags=combo)

@@ -257,6 +257,48 @@ def test_uncertain_caret_never_backspaces(env, selection, collapsed, expected):
     assert c.state == IDLE and inp.text == expected and previews[-1] == "终稿"
 
 
+@pytest.mark.parametrize("final_only", [False, True])
+def test_mac_initial_selection_replaced_once(env, final_only):
+    c, inp, *_ = env
+    inp.name = "macos"
+    inp.text = "前win"
+    inp.info = replace(inp.info, selection=(1, 4), text_length=4)
+    type_text = inp.type_text
+
+    def type_over_selection(text):
+        if inp.info.selection == (1, 4):
+            inp.text = "前"
+        type_text(text)
+
+    inp.type_text = type_over_selection
+    start(c)
+    assert inp.text == "前win"
+    if not final_only:
+        c._on_asr_update(c._generation, "初稿", False)
+        assert inp.text == "前初稿"
+    c.request_toggle()
+    c._on_asr_update(c._generation, "终稿", True)
+    assert inp.text == "前终稿"
+    assert inp.type_calls == (1 if final_only else 2)
+
+
+@pytest.mark.parametrize("change", ["range", "manual", "length", "blocked", "focus"])
+def test_mac_initial_selection_not_replaced_after_change(env, change):
+    c, inp, *_ = env
+    inp.name = "macos"
+    inp.info = replace(inp.info, selection=(0, 3), text_length=4)
+    start(c)
+    if change == "manual":
+        c._on_user_activity()
+    else:
+        updates = {"range": {"selection": (1, 3)}, "length": {"text_length": 5},
+                   "blocked": {"selection_blocked": True}, "focus": {"token": "another"}}
+        inp.info = replace(inp.info, **updates[change])
+    c._on_asr_update(c._generation, "预览", False)
+    c.request_toggle()
+    c._on_asr_update(c._generation, "预览", True)
+    assert inp.type_calls == 0
+
 def test_late_final_cannot_replace_after_same_field_jump(env):
     c, inp, _, _, _, _, _, previews, _ = env
     start(c)

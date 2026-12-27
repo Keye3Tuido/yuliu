@@ -5,6 +5,7 @@ verification. It deliberately fails closed when Accessibility is unavailable.
 """
 from __future__ import annotations
 
+import os
 import plistlib
 import subprocess
 import sys
@@ -343,8 +344,10 @@ class MacHotkeys:
         if threading.current_thread() is not threading.main_thread():
             raise RuntimeError("macOS 全局快捷键必须在主线程注册")
         import AppKit as ns
+        import Quartz
 
         self.ns = ns
+        self.quartz = Quartz
         self.modifiers = {
             "cmd": ns.NSEventModifierFlagCommand, "ctrl": ns.NSEventModifierFlagControl,
             "shift": ns.NSEventModifierFlagShift, "alt": ns.NSEventModifierFlagOption,
@@ -374,9 +377,18 @@ class MacHotkeys:
         if self.mouse_mask & (1 << kind):
             self.click(0, 0, None, True)
             return
+        # Ignore our Unicode/backspace events before their empty flags can
+        # release held modifiers. Real stop keys can overlap every write.
+        cg = event.CGEvent()
+        injected = None
+        if cg is not None:
+            q = self.quartz
+            if q.CGEventGetIntegerValueField(cg, q.kCGEventSourceUnixProcessID) == os.getpid():
+                return
+            injected = False
         flags = event.modifierFlags()
         for token, mask in self.modifiers.items():
-            (self.press if flags & mask else self.release)(token)
+            (self.press if flags & mask else self.release)(token, injected=injected)
         if kind == self.ns.NSEventTypeFlagsChanged:
             return
         text = event.charactersIgnoringModifiers() or ""
@@ -384,4 +396,4 @@ class MacHotkeys:
         if not token and len(text) == 1 and 0xF704 <= ord(text) <= 0xF71B:
             token = f"f{ord(text) - 0xF703}"
         action = self.press if kind == self.ns.NSEventTypeKeyDown else self.release
-        action(token or text.lower() or "other")
+        action(token or text.lower() or "other", injected=injected)
