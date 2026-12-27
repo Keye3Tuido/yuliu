@@ -123,13 +123,14 @@ def test_unreliable_editors_never_receive_window_messages(editor, case):
     user.SendMessageTimeoutW.assert_not_called()
 
 
-def test_windowscontrol_qq_style_focus_allows_terminal_append(editor):
+@pytest.mark.parametrize("role", ["WindowsControl", "PaneControl", "UnknownControl"])
+def test_custom_role_without_text_pattern_uses_terminal_append(editor, role):
     backend, user, ctrl = editor
-    ctrl.ControlTypeName = "WindowsControl"
+    ctrl.ControlTypeName = role
     ctrl.ClassName = "Chrome_WidgetWin_1"
     ctrl.NativeWindowHandle = 0
     ctrl.GetRuntimeId = lambda: [20, 30, 4]
-    ctrl.GetPropertyValue = lambda prop: prop == "valuepattern" and False
+    ctrl.GetPropertyValue = lambda prop: False
     ctrl.GetPattern = lambda pid: None
     info = backend.get_caret()
     assert info.editable and info.append_only
@@ -317,22 +318,24 @@ def test_document_without_value_pattern_distinguishes_missing_and_failed_selecti
     assert not backend.get_caret().editable
 
 
-def test_native_caret_supports_document_without_uia_value_or_text_patterns(editor):
+def test_document_without_uia_patterns_uses_explicit_writable_capability(editor):
     backend, _, ctrl = editor
     ctrl.ControlTypeName = "DocumentControl"
     ctrl.ClassName = "RichEditBox"
     backend._quick.return_value = (10, 20, 30, 30)
     assert backend.get_caret().append_only
     backend._quick.return_value = (10, 20, 30, 31)
-    assert not backend.get_caret().append_only
+    assert backend.get_caret().append_only
+    ctrl.GetPropertyValue = lambda prop: prop == "readonly"
+    assert not backend.get_caret().editable
 
 
-def test_selection_errors_and_readonly_document_never_become_terminal_fallback(editor):
+def test_selection_error_and_focus_loss_never_become_terminal_fallback(editor):
     backend, _, ctrl = editor
     ctrl.NativeWindowHandle = 0
     ctrl.GetRuntimeId = lambda: [7, 10]
     ctrl.ControlTypeName = "DocumentControl"
-    assert not backend.get_caret().append_only
+    assert backend.get_caret().append_only
     ctrl.ControlTypeName = "EditControl"
     ctrl.GetTextPattern = lambda: SimpleNamespace(GetSelection=Mock(side_effect=OSError()))
     info = backend.get_caret()

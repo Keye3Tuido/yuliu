@@ -259,10 +259,6 @@ def is_process_elevated() -> bool:
 
 class WindowsInput:
     name = "windows"
-    _EDIT_ROLES = {"EditControl", "DocumentControl", "ComboBoxControl"}
-    # QQ and other custom editors can expose their focused input as a generic
-    # WindowsControl without UIA selection support.
-    _CUSTOM_EDIT_ROLES = {"WindowsControl"}
 
     def __init__(self) -> None:
         try:
@@ -360,9 +356,6 @@ class WindowsInput:
             if password:
                 return CaretInfo(False, token=prefix, control=control_label, secure=True,
                                  reason="密码或安全输入框不支持听写")
-            if role not in self._EDIT_ROLES and role not in self._CUSTOM_EDIT_ROLES:
-                return CaretInfo(False, token=prefix, control=control_label,
-                                 reason=f"当前焦点是{role}，不是可编辑输入框")
             read_only = self._prop(ctrl, pid.ValueIsReadOnlyProperty, None)
             if read_only:
                 return CaretInfo(False, token=prefix, control=control_label, reason="当前输入框为只读")
@@ -413,11 +406,10 @@ class WindowsInput:
             append_only = False
             if not blocked and selection is None and not selections and identity and quick[2]:
                 # A generic Document may also be an ordinary read-only web page.
-                writable = text_readonly is False or quick[3] == quick[2]
-                if read_only is False and not writable:
-                    writable = (role == "EditControl" or role in self._CUSTOM_EDIT_ROLES
-                                or bool(self._prop(ctrl, pid.IsValuePatternAvailableProperty, False)))
-                append_only = writable
+                # Capability, not a per-app role whitelist: any focused, enabled,
+                # non-password and explicitly writable UIA control can accept
+                # one final append even when it exposes no text range.
+                append_only = text_readonly is False or quick[3] == quick[2] or read_only is False
             if self._quick_prefix() != prefix:
                 return CaretInfo(False, transient=True, token=prefix, reason="读取光标时输入焦点已改变")
             if selection is not None and not blocked:
