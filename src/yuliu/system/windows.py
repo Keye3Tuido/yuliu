@@ -356,9 +356,6 @@ class WindowsInput:
             if password:
                 return CaretInfo(False, token=prefix, control=control_label, secure=True,
                                  reason="密码或安全输入框不支持听写")
-            read_only = self._prop(ctrl, pid.ValueIsReadOnlyProperty, None)
-            if read_only:
-                return CaretInfo(False, token=prefix, control=control_label, reason="当前输入框为只读")
             runtime = ""
             try:
                 get_rid = getattr(ctrl, "GetRuntimeId", None)
@@ -375,11 +372,11 @@ class WindowsInput:
             except Exception:
                 blocked = True
             selections = []
-            text_readonly = None
             try:
-                selections, text_readonly = _uia_selection(ctrl, auto)
-                if text_readonly:
-                    return CaretInfo(False, token=token, control=control_label, reason="当前文字为只读")
+                # UIA read-only metadata is advisory: QQ ProseMirror and other
+                # editors can report it wrongly. Explicit permissions and the
+                # user-initiated shortcut are authoritative for this target.
+                selections, _ = _uia_selection(ctrl, auto)
                 if len(selections) > 1:
                     blocked = True
                 elif selections:
@@ -406,10 +403,10 @@ class WindowsInput:
             append_only = False
             if not blocked and selection is None and not selections:
                 # Do not require a standard control role or a readable range.
-                # Enabled, keyboard-focused, non-password controls are accepted
-                # unless the provider explicitly says that they are read-only.
+                # Enabled, keyboard-focused, non-password controls are accepted;
+                # the user-initiated shortcut is authoritative for this target.
                 # This is the generic end-of-dictation append path.
-                append_only = read_only is not True and text_readonly is not True
+                append_only = True
             if self._quick_prefix() != prefix:
                 return CaretInfo(False, transient=True, token=prefix, reason="读取光标时输入焦点已改变")
             if selection is not None and not blocked:

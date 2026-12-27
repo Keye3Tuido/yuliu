@@ -137,11 +137,21 @@ def test_custom_role_without_text_pattern_uses_terminal_append(editor, role):
     assert info.selection is None and not info.collapsed and not info.selection_blocked
 
 
-@pytest.mark.parametrize("prop", ["secure", "readonly"])
-def test_disallowed_field_skips_selection(editor, prop):
+def test_password_field_skips_selection(editor):
     backend, user, ctrl = editor
-    ctrl.GetPropertyValue = lambda key: key == prop
+    ctrl.GetPropertyValue = lambda key: key == "secure"
     assert not backend.get_caret().editable
+    user.SendMessageTimeoutW.assert_not_called()
+
+
+def test_focused_windows_ignores_uia_readonly_metadata(editor):
+    backend, user, ctrl = editor
+    ctrl.NativeWindowHandle = 0
+    ctrl.ClassName = "Chrome_WidgetWin_1"
+    ctrl.GetRuntimeId = lambda: [7, 10]
+    ctrl.GetPropertyValue = lambda key: key == "readonly"
+    info = backend.get_caret()
+    assert info.editable and info.append_only
     user.SendMessageTimeoutW.assert_not_called()
 
 
@@ -315,10 +325,11 @@ def test_document_without_value_pattern_distinguishes_missing_and_failed_selecti
     pattern.DocumentRange.GetAttributeValue.return_value = True
     pattern.GetSelection.side_effect = None
     pattern.GetSelection.return_value = []
-    assert not backend.get_caret().editable
+    info = backend.get_caret()
+    assert info.editable and info.append_only
 
 
-def test_document_without_uia_patterns_uses_explicit_writable_capability(editor):
+def test_document_without_uia_patterns_ignores_readonly_metadata(editor):
     backend, _, ctrl = editor
     ctrl.ControlTypeName = "DocumentControl"
     ctrl.ClassName = "RichEditBox"
@@ -327,7 +338,7 @@ def test_document_without_uia_patterns_uses_explicit_writable_capability(editor)
     backend._quick.return_value = (10, 20, 30, 31)
     assert backend.get_caret().append_only
     ctrl.GetPropertyValue = lambda prop: prop == "readonly"
-    assert not backend.get_caret().editable
+    assert backend.get_caret().editable
 
 
 def test_selection_error_and_focus_loss_never_become_terminal_fallback(editor):
