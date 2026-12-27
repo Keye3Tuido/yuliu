@@ -21,6 +21,7 @@ _FENCE = chr(96) * 3
 MAX_FRAGMENT_CHARS = 64
 _BREAKS = "，。！？；：、,.!?;:"
 _TOKEN_CHAR = re.compile(r"[A-Za-z0-9_]")
+_ASCII_WORD = re.compile(r"[A-Za-z0-9]+")
 _TIME_END = re.compile(r"(?:上午|下午|晚上|中午|凌晨)?[0-9零〇一二三四五六七八九十两点时分半秒年月日号:：]+$")
 _PUNCT_MAP = str.maketrans("。！？，；：", ".!?,;:")
 
@@ -133,6 +134,8 @@ def correction_allowed(raw: str, candidate: str) -> tuple[bool, str]:
             return False, "assistant_text"
     if candidate == raw:
         return True, "unchanged"
+    if len(_ASCII_WORD.findall(candidate)) < len(_ASCII_WORD.findall(raw)):
+        return False, "joined_words"
     ratio = SequenceMatcher(None, raw, candidate).ratio()
     if ratio < 0.62:
         return False, "low_similarity"

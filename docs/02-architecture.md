@@ -97,6 +97,7 @@
 模型经本地 OpenAI 兼容 `/v1/chat/completions` 调用，`temperature=0`，要求只返回改后的片段。响应必须通过 `correction_allowed(raw_fragment, candidate)`：
 
 - 非空、无换行/制表符；长度不能异常扩张（≤ 原长 ×1.6 + 8）或收缩（> 原长 ×0.4 + 4）；
+- 不得减少 ASCII 英文或数字单词数量，禁止把 `hello world` 改成 `helloworld`、`we are` 改成 `weared`；
 - 不含“作为 AI / 抱歉 / 无法完成 / 以下是修正”等助手解释；
 - 与原文 `SequenceMatcher` 相似度 ≥ 0.62；
 - 改动字符数（opcodes 累计）不超过 `max(3, min(32, ceil(len(raw)*0.34)+1))`；

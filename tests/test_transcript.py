@@ -18,6 +18,18 @@ def test_fast_cleanup_removes_fillers_and_cjk_spaces():
     assert normalize_fragment("看看这个。") == "看看这个。"
 
 
+def test_correction_guard_rejects_merging_ascii_words():
+    for raw, candidate in (
+        ("we are scared to be lonely", "Weared to be lonely"),
+        ("we're scared to be lonely", "Weared to be lonely"),
+        ("hello world", "helloworld"),
+    ):
+        allowed, reason = correction_allowed(raw, candidate)
+        assert not allowed and reason == "joined_words"
+    assert correction_allowed("we are ready", "we are ready.")[0]
+    assert correction_allowed("we are ready", "we're ready")[0]
+
+
 def test_correction_guard_accepts_small_edits_and_rejects_rewrites():
     assert correction_allowed("我们明天在公司见面", "我们明天在公司见面。")[0]
     assert correction_allowed("我在座项目汇报", "我在做项目汇报")[0]
