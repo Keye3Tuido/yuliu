@@ -719,8 +719,24 @@ class DictationController(QObject):
                     info = self.input.get_caret()
         except Exception:
             return False
+        if self._target is not None and getattr(self.input, "name", "") == "windows":
+            # UIA may still report the pre-insert caret for one frame after
+            # SendInput. Re-read only; never resend the edit. A real cursor
+            # move remains unconfirmed and retains the existing protection.
+            for delay in (0.004, 0.008, 0.016, 0.032):
+                if self._matches_position(info, after_write=after_write):
+                    break
+                if (info.token != self._target.token or not info.editable or info.secure):
+                    break
+                time.sleep(delay)
+                info = self.input.get_caret()
         self._resolve_insert(info)
         if not self._matches_position(info, after_write=after_write):
+            logger.info(
+                "position_check_failed generation=%s after_write=%s expected=%s selection=%s collapsed=%s blocked=%s character_index=%s",
+                self._generation, after_write, self._expected, info.selection,
+                info.collapsed, info.selection_blocked, info.character_index,
+            )
             return False
         self._confirmed_caret = info
         self.anchor_changed.emit(info.x, info.y, info.height)

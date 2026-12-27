@@ -464,6 +464,68 @@ def test_windows_same_field_after_temporary_selection_block_keeps_english_space(
     assert inp.text == "hello world again"
 
 
+@pytest.mark.parametrize("final", [False, True])
+def test_windows_stale_caret_read_after_write_is_retried(env, monkeypatch, final):
+    c, inp, _, _, _, _, _, previews, _ = env
+    inp.name = "windows"
+    start(c)
+    c._on_asr_update(c._generation, "hello world", False)
+    original_type = inp.type_text
+    original_get = inp.get_caret
+    state = {"arm": False, "stale": None}
+
+    def type_text(text):
+        before = inp.info
+        original_type(text)
+        if state["arm"]:
+            state["stale"] = before
+            state["arm"] = False
+
+    def get_caret():
+        if state["stale"] is not None:
+            old = state["stale"]
+            state["stale"] = None
+            return old
+        return original_get()
+
+    monkeypatch.setattr(inp, "type_text", type_text)
+    monkeypatch.setattr(inp, "get_caret", get_caret)
+    monkeypatch.setattr("yuliu.controller.time.sleep", lambda _: None, raising=False)
+    text = "hello world again"
+    if final:
+        c.request_toggle()
+    state["arm"] = True
+    c._on_asr_update(c._generation, text, final)
+    assert inp.text == previews[-1] == text
+    assert not c._metrics.get("final_writes_blocked")
+    if final:
+        assert c.state == IDLE
+
+
+def test_windows_stale_caret_before_final_write_is_retried(env, monkeypatch):
+    c, inp, _, _, _, _, _, previews, _ = env
+    inp.name = "windows"
+    start(c)
+    c._on_asr_update(c._generation, "hello world", False)
+    original_get = inp.get_caret
+    stale = inp.info
+    armed = [True]
+
+    def get_caret():
+        if armed[0]:
+            armed[0] = False
+            return stale
+        return original_get()
+
+    monkeypatch.setattr(inp, "get_caret", get_caret)
+    monkeypatch.setattr("yuliu.controller.time.sleep", lambda _: None, raising=False)
+    c.request_toggle()
+    c._on_asr_update(c._generation, "hello world again", True)
+    assert previews[-1] == "hello world again"
+    assert inp.text == "hello world again"
+    assert not c._metrics.get("final_writes_blocked")
+
+
 def test_english_preview_keeps_spaces_across_editor_changes(env):
     c, inp, _, _, _, _, _, previews, _ = env
     start(c)
