@@ -15,7 +15,7 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from . import __version__
-from .audio import list_input_devices
+from .audio import list_input_devices, refresh_input_devices
 from .autostart import AutostartError, get_autostart_manager
 from .config import AppConfig, ConfigStore
 from .controller import DictationController
@@ -329,7 +329,7 @@ class YuliuApp(QObject):
     # -- devices / permissions ------------------------------------------
     def _refresh_devices(self, *, notify: bool = False) -> None:
         try:
-            devices = list_input_devices()
+            devices = refresh_input_devices() if notify else list_input_devices()
         except Exception:
             devices = []
         self.window.set_devices(devices, self.config.microphone)

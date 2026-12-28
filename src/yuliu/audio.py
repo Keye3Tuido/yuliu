@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import queue
+import sys
 import threading
 from dataclasses import dataclass
 from typing import Any
@@ -12,6 +13,10 @@ try:
     import sounddevice as sd
 except Exception:  # pragma: no cover - import error is reported at use time
     sd = None  # type: ignore[assignment]
+
+
+_capture_lock = threading.Lock()
+_open_captures = 0
 
 
 class AudioUnavailable(RuntimeError):
@@ -67,6 +72,23 @@ def list_input_devices() -> list[AudioDevice]:
     return result
 
 
+def refresh_input_devices() -> list[AudioDevice]:
+    """Rescan host input devices after a microphone is plugged in or removed.
+
+    PortAudio enumerates devices when it initializes; on macOS (CoreAudio) it
+    does not notice later hotplug events until it is terminated and initialized
+    again. Never terminate the backend while a capture stream is open.
+    """
+    if sd is not None and _open_captures == 0:
+        try:
+            sd._terminate()
+            sd._initialize()
+        except Exception:
+            # Keep the current PortAudio state; listing below still works.
+            pass
+    return list_input_devices()
+
+
 def default_input_index() -> int | None:
     if sd is None:
         return None
@@ -117,6 +139,7 @@ class MicrophoneCapture:
         self._closing = False
         self._rate_used = target_rate
         self.is_open = False
+        self._counted = False
 
     def start(self) -> None:
         ok, reason = device_available(self.device)
@@ -148,6 +171,10 @@ class MicrophoneCapture:
                 self._stream = stream
                 self._rate_used = rate
                 self.is_open = True
+                global _open_captures
+                with _capture_lock:
+                    _open_captures += 1
+                    self._counted = True
                 return
             except Exception as exc:
                 last_error = exc
@@ -176,6 +203,7 @@ class MicrophoneCapture:
             pass
 
     def stop(self) -> None:
+        global _open_captures
         self._closing = True
         stream = self._stream
         self._stream = None
@@ -189,6 +217,10 @@ class MicrophoneCapture:
             except Exception:
                 pass
         self.is_open = False
+        if self._counted:
+            with _capture_lock:
+                _open_captures = max(0, _open_captures - 1)
+                self._counted = False
 
     def get_level(self) -> float:
         with self._lock:
