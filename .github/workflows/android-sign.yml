@@ -171,10 +171,15 @@ jobs:
           print(root.attrib[ns + "versionName"], root.attrib[ns + "versionCode"])
           PY
           )"
-          dpkg --compare-versions "$android_version" gt "$version"
           apk="Yuliu-Android-v${android_version}-arm64.apk"
           mkdir previous
           gh release download "$source_tag" -p Yuliu-Windows-x64.exe -p Yuliu-macOS-arm64.zip -p platform-versions.json -D previous
+          previous_android=$(jq -er '.platforms[] | select(.platform=="android") | "\(.version) \(.versionCode)"' previous/platform-versions.json)
+          read -r previous_android_version previous_android_code <<< "$previous_android"
+          if ! dpkg --compare-versions "$android_version" gt "$previous_android_version"; then
+            test "$android_version" = "$previous_android_version"
+            test "$android_code" -gt "$previous_android_code"
+          fi
           (cd previous
            gh api "repos/$GITHUB_REPOSITORY/releases/tags/$source_tag" --jq '.assets[] | select(.name=="platform-versions.json") | (.digest|ltrimstr("sha256:")) + "  platform-versions.json"' | sha256sum -c -
            for name in Yuliu-Windows-x64.exe Yuliu-macOS-arm64.zip; do

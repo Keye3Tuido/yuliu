@@ -29,6 +29,7 @@ public final class ModelStateTest {
         assert HomeState.resolve(false,true,connected,true,true,true,false,null)==HomeState.STARTING;
         assert HomeState.resolve(false,false,connected,true,true,true,false,HomeState.READY)==HomeState.READY;
         for (HomeState state:HomeState.values()) if (state!=HomeState.READY) assert !state.title.contains("可以听写");
+        assert HomeState.INPUT.help.contains("后台运行") && HomeState.INPUT.help.contains("重新开启");
 
         TransferProgress p=new TransferProgress();
         p.update(0,10000000,"正在连接",100);

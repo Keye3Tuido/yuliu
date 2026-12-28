@@ -457,6 +457,10 @@ public final class MainActivity extends Activity {
             add(input, action(this, "管理输入法", v -> system(Settings.ACTION_INPUT_METHOD_SETTINGS)), 10, false);
             add(input, action(this, "选择输入法", v -> getSystemService(InputMethodManager.class).showInputMethodPicker()), 8, false);
         }
+        LinearLayout background = panel(page, false, false, 14);
+        text(background, "无障碍权限与后台运行", 18, TEXT, true, 0);
+        text(background, "应用被系统关闭后，需要重新开启无障碍权限；建议允许语流后台运行，这样只需在手机重启之后重新开启一次。", 14, MUTED, false, 10);
+        text(background, "以荣耀手机为例：在「应用 → 应用管理 → 语流听写 → 耗电详情 → 启动管理」中，启用「手动管理 → 允许后台运行」。", 14, MUTED, false, 8);
         LinearLayout perm = panel(page, false, false, 14);
         text(perm, "听写权限", 18, TEXT, true, 0);
         permission(perm, "悬浮窗", () -> Settings.canDrawOverlays(this), v -> openSettings(Settings.ACTION_MANAGE_OVERLAY_PERMISSION));

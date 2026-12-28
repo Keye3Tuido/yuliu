@@ -20,7 +20,7 @@
 
 仅升级 Mac 且上一批为三端同版时，手动运行桌面工作流，启用 `build_macos`、关闭 `synchronized_release`，填写 `mac_batch`（如 `batch-2026-12-27-01`）。工作流仅在主仓库 main 上组装草稿：校验上一版清单和 Windows、Android 原包摘要，保留原包版本及来源提交，加入本次构建的 Mac 包。草稿五件校验通过后再核对并公开。
 
-仅升级 Android 且上一批为三端同版时，先只推进 AndroidManifest 的 `versionName` 与 `versionCode`，准备 `docs/releases/batch-YYYY-MM-DD-NN.md`，再手动运行 Android 签名工作流，关闭 `synchronized_release` 并填写 `android_batch`（如 `batch-2026-12-28-01`）。工作流复用上一批 vX.Y.Z 的 Windows、macOS 原包及摘要，加入本次正式签名 APK；草稿五件校验通过后再核对并公开为 Latest。
+仅升级 Android 时（包括 Android 版本追平当前 Latest 桌面版本的情况），先只推进 AndroidManifest 的 `versionName` 与 `versionCode`（必须高于当前 Latest 中的 Android 版本或 versionCode），准备 `docs/releases/batch-YYYY-MM-DD-NN.md`，再手动运行 Android 签名工作流，关闭 `synchronized_release` 并填写 `android_batch`（如 `batch-2026-12-28-02`）。工作流复用当前 Latest 的 Windows、macOS 原包及摘要，加入本次正式签名 APK；草稿五件校验通过后再核对并公开为 Latest。
 
 仅升级 Windows 与 macOS 时，同时推进 `MACOS_VERSION`、`WINDOWS_VERSION` 和 pyproject 版本，准备 `docs/releases/vX.Y.Z.md`，手动运行桌面工作流，启用 `build_macos`、关闭 `synchronized_release` 并填写 `desktop_batch=vX.Y.Z`。Windows 和 macOS 重新构建，Android 复用当前 Latest 的已发布原包及摘要；草稿五件校验通过后核对并公开为 Latest。
 
