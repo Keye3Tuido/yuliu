@@ -34,6 +34,7 @@ from .hotkeys import format_shortcut, normalize_hold_key, parse_shortcut
 from .model_cards import MODEL_SOURCES
 from .models import ASR_MODEL, SENSE_MODEL, human_bytes
 from .theme import COLORS, set_inline_status
+from .updates import PAGE as RELEASES_PAGE
 from .visuals import OrbView, make_icon
 
 
@@ -72,7 +73,6 @@ class MainWindow(QMainWindow):
     llm_action_requested = Signal()
     settings_saved = Signal(object)
     permissions_requested = Signal()
-    renew_permissions_requested = Signal()
     permissions_rechecked = Signal()
     update_requested = Signal()
     devices_refresh_requested = Signal()
@@ -463,9 +463,11 @@ class MainWindow(QMainWindow):
         row = _hbox(spacing=12)
         self.perm_summary = _label("正在检查系统权限…", "muted", wrap=True)
         row.addWidget(self.perm_summary, 1)
-        self.perm_button = QPushButton("请求授权" if sys.platform == "darwin" else "授权并重新检查")
+        self.perm_button = QPushButton("授权辅助功能" if sys.platform == "darwin" else "授权并重新检查")
         self.perm_button.setObjectName("secondaryButton")
         self.perm_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        if sys.platform == "darwin":
+            self.perm_button.setToolTip("创建新的辅助功能授权，或清理语流旧的授权记录后重新请求；不影响其他应用或麦克风。")
         self.perm_button.clicked.connect(self.permissions_requested.emit)
         row.addWidget(self.perm_button)
         self.check_perm_button = QPushButton("重新检查")
@@ -475,15 +477,6 @@ class MainWindow(QMainWindow):
         self.check_perm_button.setVisible(sys.platform == "darwin")
         row.addWidget(self.check_perm_button)
         perm_box.addLayout(row)
-        self.renew_perm_button = QPushButton("修复旧授权")
-        self.renew_perm_button.setObjectName("secondaryButton")
-        self.renew_perm_button.setToolTip("仅清除语流旧的辅助功能记录，随后由 macOS 再次请求确认。不影响其他软件或麦克风。")
-        self.renew_perm_button.clicked.connect(self.renew_permissions_requested.emit)
-        self.renew_perm_button.hide()
-        perm_box.addWidget(self.renew_perm_button)
-        self.renew_perm_note = _label("旧开关已开却无效？仅清理语流的旧辅助功能记录，再由系统请求允许。", "tiny", wrap=True)
-        self.renew_perm_note.hide()
-        perm_box.addWidget(self.renew_perm_note)
         box.addWidget(perm_card)
 
         trigger_card, trigger_box = self._card()
@@ -545,7 +538,7 @@ class MainWindow(QMainWindow):
         self.mic_refresh_button.clicked.connect(self.devices_refresh_requested.emit)
         mic_row.addWidget(self.mic_refresh_button)
         mic_box.addLayout(mic_row)
-        self.mic_hint = _label("默认使用系统输入设备。只有设备可用、麦克风能成功打开时才会开始听写。", "tiny", wrap=True)
+        self.mic_hint = _label("默认使用系统输入设备。所选麦克风不可用时会自动刷新设备列表，仍不可用则切换到系统默认设备。", "tiny", wrap=True)
         mic_box.addWidget(self.mic_hint)
         box.addWidget(mic_card)
 
@@ -576,6 +569,16 @@ class MainWindow(QMainWindow):
         self.update_status = _label("仅访问 GitHub 获取版本和安装包，不发送听写内容。", "tiny", wrap=True)
         self.update_status.setTextFormat(Qt.TextFormat.PlainText)
         update_box.addWidget(self.update_status)
+        self.update_manual_link = QLabel()
+        self.update_manual_link.setTextFormat(Qt.TextFormat.RichText)
+        self.update_manual_link.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
+        self.update_manual_link.setOpenExternalLinks(True)
+        self.update_manual_link.setText(
+            f'<a href="{RELEASES_PAGE}" style="color: {COLORS["ACCENT"]}; font-weight: 600;">'
+            "打开 GitHub 发布页手动更新</a>"
+        )
+        self.update_manual_link.hide()
+        update_box.addWidget(self.update_manual_link)
         self.update_progress = QProgressBar()
         self.update_progress.setRange(0, 100)
         self.update_progress.hide()
@@ -643,6 +646,10 @@ class MainWindow(QMainWindow):
         self.update_button.setText(action)
         self.update_button.setEnabled(not busy)
         self.update_progress.hide()
+        self.update_manual_link.hide()
+
+    def show_update_manual_link(self) -> None:
+        self.update_manual_link.show()
 
     def set_update_progress(self, done: int, total: int) -> None:
         self.update_progress.setVisible(total > 0)
@@ -748,10 +755,6 @@ class MainWindow(QMainWindow):
                 self.home_mic_label.setStyleSheet("color: #FF9E9E;")
             else:
                 self.home_mic_label.setStyleSheet("")
-
-    def set_renew_visible(self, visible: bool) -> None:
-        self.renew_perm_button.setVisible(visible)
-        self.renew_perm_note.setVisible(visible)
 
     def set_permission_status(
         self, ok: bool, message: str, *, can_request: bool = True,

@@ -55,6 +55,8 @@ class DictationController(QObject):
         *,
         capture_factory: Callable[[int | None], MicrophoneCapture] = MicrophoneCapture,
         device_checker: Callable[[int | None], tuple[bool, str]] = device_available,
+        device_refresher: Callable[[], None] | None = None,
+        default_device_switcher: Callable[[], None] | None = None,
         parent: QObject | None = None,
     ):
         super().__init__(parent)
@@ -68,6 +70,8 @@ class DictationController(QObject):
         self._corrector_ready = corrector is not None
         self._capture_factory = capture_factory
         self._device_checker = device_checker
+        self._device_refresher = device_refresher
+        self._default_device_switcher = default_device_switcher
         self.state = IDLE
 
         self._generation = 0
@@ -187,16 +191,46 @@ class DictationController(QObject):
             )
 
     # -- start / stop ----------------------------------------------------
+    def _recover_microphone(self, failed: int | None) -> tuple[bool, int | None, bool]:
+        """Rescan after a microphone failure, then fall back to the system default."""
+        if self._device_refresher is not None:
+            try:
+                self._device_refresher()
+            except Exception:
+                pass
+        ok, _ = self._device_checker(failed)
+        if ok:
+            return True, failed, False
+        if failed is not None:
+            ok, _ = self._device_checker(None)
+            if ok:
+                if self._default_device_switcher is not None:
+                    try:
+                        self._default_device_switcher()
+                    except Exception:
+                        pass
+                self.config = replace(self.config, microphone=None)
+                return True, None, True
+        return False, failed, False
+
     def _try_start(self, activation: str) -> bool:
         if self.state != IDLE:
             return False
         if self._asr is None or not bool(getattr(self._asr, "loaded", False)):
             self.notice.emit("识别模型尚未就绪。请稍候；若尚未安装，请在主窗口安装离线模型。", "warn")
             return False
-        ok, reason = self._device_checker(self.config.microphone)
+        device = self.config.microphone
+        ok, reason = self._device_checker(device)
         if not ok:
-            self.notice.emit("未开始：" + (reason or "没有可用麦克风"), "warn")
-            return False
+            recovered, device, switched = self._recover_microphone(device)
+            if not recovered:
+                self.notice.emit("未开始：" + (reason or "没有可用麦克风"), "warn")
+                return False
+            self.notice.emit(
+                "所选麦克风不可用，已自动切换到系统默认输入设备。" if switched
+                else "已自动刷新输入设备列表，继续使用当前麦克风。",
+                "warn" if switched else "info",
+            )
         try:
             allowed, p_reason = self.input.permissions_ok()
         except Exception as exc:
@@ -219,11 +253,24 @@ class DictationController(QObject):
             return False
 
         try:
-            capture = self._capture_factory(self.config.microphone)
+            capture = self._capture_factory(device)
             capture.start()
         except Exception as exc:
-            self.notice.emit("无法使用麦克风：" + str(exc)[:180], "error")
-            return False
+            recovered, device, switched = self._recover_microphone(device)
+            if not recovered:
+                self.notice.emit("无法使用麦克风：" + str(exc)[:180], "error")
+                return False
+            try:
+                capture = self._capture_factory(device)
+                capture.start()
+            except Exception as retry_exc:
+                self.notice.emit("无法使用麦克风：" + str(retry_exc)[:180], "error")
+                return False
+            self.notice.emit(
+                "所选麦克风不可用，已自动切换到系统默认输入设备。" if switched
+                else "已自动刷新输入设备列表，并重新打开当前麦克风。",
+                "warn" if switched else "info",
+            )
 
         now = time.monotonic()
         self._generation += 1
@@ -334,6 +381,21 @@ class DictationController(QObject):
                 except Exception:
                     pass
 
+    def _microphone_lost(self) -> None:
+        if self.state != LISTENING:
+            return
+        failed = self.config.microphone
+        # Close the capture first so a PortAudio rescan is allowed.
+        self._request_stop()
+        recovered, _device, switched = self._recover_microphone(failed)
+        if switched:
+            message = "麦克风连接异常，已停止本次听写，并切换到系统默认输入设备。"
+        elif recovered:
+            message = "麦克风连接异常，已停止本次听写，并自动刷新输入设备列表。"
+        else:
+            message = "麦克风连接异常，已停止本次听写；未找到可用麦克风。"
+        self.notice.emit(message, "warn" if recovered else "error")
+
     # -- ASR signal from the queued bridge ------------------------------
     @Slot(int, str, bool)
     def _on_asr_update(self, generation: int, text: str, final: bool) -> None:
@@ -388,6 +450,11 @@ class DictationController(QObject):
                 self.level_changed.emit(max(0.0, min(1.0, self._last_level * 10.0)))
             except Exception:
                 pass
+        if self.state == LISTENING and self._capture is not None:
+            health = getattr(self._capture, "healthy", None)
+            if callable(health) and not health():
+                self._microphone_lost()
+                return
         if self.state == LISTENING:
             if (self._new_span or self._writes_blocked or self._pending_insert is not None
                     or self._tick_count % 4 == 0

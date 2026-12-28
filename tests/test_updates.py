@@ -4,6 +4,7 @@ import json
 import plistlib
 import subprocess
 import sys
+import threading
 import zipfile
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -26,13 +27,15 @@ def test_update_repairs_only_stale_opted_in_grant(monkeypatch, trusted, consent,
     monkeypatch.setattr(install, "__version__", "1.2.3")
     monkeypatch.setattr("yuliu.app.confirm_start", lambda _: receipt)
     monkeypatch.setattr("yuliu.app.consume_repair_choice", lambda _: consent)
-    app = Mock(_hotkeys_started=False, _hotkeys_disabled=False, _renew_sent=False)
+    app = Mock(_hotkeys_started=False, _hotkeys_disabled=False)
+    app._perm_timer.isActive.return_value = False
     app._input.permissions_ok.return_value = trusted, ""
     app._hotkeys.start.return_value = True
     app._refresh_permissions = lambda: YuliuApp._refresh_permissions(app)
     app._on_renew_permissions = lambda: YuliuApp._on_renew_permissions(app)
     YuliuApp._after_update(app, "stage")
     if expected:
+        app._perm_timer.isActive.return_value = True
         app._on_renew_permissions()  # Even a second click must not clear the new record.
         app._input.permissions_ok.return_value = True, ""
         YuliuApp._poll_permissions(app)
@@ -228,6 +231,7 @@ def test_update_confirmation_owns_repair_choice(monkeypatch, old_trust, approved
     box = Mock()
     box.StandardButton.Yes, box.StandardButton.No = 1, 2
     box.return_value.exec.return_value = 1 if approved else 2
+    box.return_value.button.side_effect = lambda which: box.return_value.yes_button if which == 1 else box.return_value.no_button
     check = Mock()
     check.return_value.isChecked.return_value = checked
     restart = Mock()
@@ -240,6 +244,8 @@ def test_update_confirmation_owns_repair_choice(monkeypatch, old_trust, approved
     view = SimpleNamespace(host=host, ready=update, window=Mock(), closed=False, _busy=lambda: False)
     ui.UpdateManager.install(view)
     assert bool(check.call_count) == old_trust
+    assert box.return_value.yes_button.setText.call_args.args == ("重启并更新",)
+    assert box.return_value.no_button.setText.call_args.args == ("取消",)
     if approved:
         restart.assert_called_once_with(update, repair_access=expected)
         host.quit_app.assert_called_once()
@@ -257,6 +263,42 @@ def test_busy_update_never_starts_install(monkeypatch):
     ui.UpdateManager.install(view)
     restart.assert_not_called()
     view.host.quit_app.assert_not_called()
+
+
+def test_failed_update_check_shows_manual_release_link():
+    from yuliu import update_ui as ui
+
+    host = SimpleNamespace(window=Mock())
+    manager = SimpleNamespace(host=host, window=host.window, ready=None, busy=True,
+                              closed=False, cancel=threading.Event(), manual=True)
+    ui.UpdateManager.finished(manager, True, "GitHub 更新请求失败（HTTP 502），请检查网络或代理后重试。")
+    host.window.set_update_status.assert_called_with(
+        "GitHub 更新请求失败（HTTP 502），请检查网络或代理后重试。", "重试")
+    host.window.show_update_manual_link.assert_called_once()
+    host.window.reset_mock()
+    ui.UpdateManager.finished(manager, False, None)
+    host.window.set_update_status.assert_called_with("更新检查失败，原版本仍可使用。", "重试")
+    host.window.show_update_manual_link.assert_called_once()
+
+
+def test_failed_update_install_shows_manual_release_link(monkeypatch):
+    from yuliu import update_ui as ui
+
+    box = Mock()
+    box.StandardButton.Yes, box.StandardButton.No = 1, 2
+    box.return_value.exec.return_value = 1
+    restart = Mock(side_effect=OSError("disk full"))
+    monkeypatch.setattr(ui, "QMessageBox", box)
+    monkeypatch.setattr(ui, "restart", restart)
+    host = Mock()
+    host._input.permissions_ok.return_value = False, ""
+    update = Mock(temporary_identity=False)
+    update.release.version = "0.4.10"
+    view = SimpleNamespace(host=host, ready=update, window=Mock(), closed=False, _busy=lambda: False)
+    ui.UpdateManager.install(view)
+    assert restart.call_count == 1
+    assert view.window.set_update_status.call_args.args[1] == "重试"
+    view.window.show_update_manual_link.assert_called_once()
 
 
 def test_bad_download_keeps_installed_file_and_cleans_stage(tmp_path, monkeypatch):

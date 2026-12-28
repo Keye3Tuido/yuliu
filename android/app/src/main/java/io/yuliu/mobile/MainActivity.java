@@ -460,7 +460,12 @@ public final class MainActivity extends Activity {
         LinearLayout background = panel(page, false, false, 14);
         text(background, "无障碍权限与后台运行", 18, TEXT, true, 0);
         text(background, "应用被系统关闭后，需要重新开启无障碍权限；建议允许语流后台运行，这样只需在手机重启之后重新开启一次。", 14, MUTED, false, 10);
-        text(background, "以荣耀手机为例：在「应用 → 应用管理 → 语流听写 → 耗电详情 → 启动管理」中，启用「手动管理 → 允许后台运行」。", 14, MUTED, false, 8);
+        text(background, "vivo / iQOO（OriginOS）", 14, ACCENT, true, 10);
+        text(background, "开启无障碍后，直接按 Home 键回到桌面，再从桌面打开语流；不要按返回键退回无障碍列表。", 14, MUTED, false, 6);
+        text(background, "权限管理：设置 → 应用 → 权限管理 → 语流听写，允许「关联启动」「悬浮窗」「后台弹出界面」。", 14, MUTED, false, 6);
+        text(background, "后台耗电：设置 → 应用 → 应用管理 → 语流听写 → 电量 → 后台耗电管理，选择「允许后台耗电」。", 14, MUTED, false, 6);
+        text(background, "荣耀手机", 14, ACCENT, true, 10);
+        text(background, "在「应用 → 应用管理 → 语流听写 → 耗电详情 → 启动管理」中，启用「手动管理 → 允许后台运行」。", 14, MUTED, false, 6);
         LinearLayout perm = panel(page, false, false, 14);
         text(perm, "听写权限", 18, TEXT, true, 0);
         permission(perm, "悬浮窗", () -> Settings.canDrawOverlays(this), v -> openSettings(Settings.ACTION_MANAGE_OVERLAY_PERMISSION));

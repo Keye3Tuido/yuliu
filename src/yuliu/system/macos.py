@@ -54,8 +54,8 @@ class MacInput:
                 return True, ""
         except Exception:
             return False, "未能读取辅助功能状态，请稍后点“重新检查”。"
-        return False, ("请在 macOS 辅助功能中开启语流。更新后若旧开关无效，"
-                       "点击下方“修复旧授权”，无需手动删除条目。")
+        return False, ("请在 macOS 辅助功能中开启语流。若旧开关已开却无效，"
+                       "点击“授权辅助功能”即可清理并重新请求，无需手动删除条目。")
 
     def prompt_permissions(self) -> None:
         # macOS owns the asynchronous prompt. Never open Settings behind it,

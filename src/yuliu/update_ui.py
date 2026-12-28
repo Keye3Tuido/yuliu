@@ -93,6 +93,7 @@ class UpdateManager(QObject):
             return
         if not ok or isinstance(result, str):
             self.window.set_update_status(result if ok else "更新检查失败，原版本仍可使用。", "重试")
+            self.window.show_update_manual_link()
         elif result is None:
             self.window.set_update_status(f"已是最新正式版 v{__version__}。")
         elif isinstance(result, PendingUpdate):
@@ -125,6 +126,8 @@ class UpdateManager(QObject):
         dialog.setText(message)
         dialog.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
         dialog.setDefaultButton(QMessageBox.StandardButton.No)
+        dialog.button(QMessageBox.StandardButton.Yes).setText("重启并更新")
+        dialog.button(QMessageBox.StandardButton.No).setText("取消")
         repair = None
         if update.temporary_identity and self.host._input.permissions_ok()[0]:
             repair = QCheckBox("辅助功能失效时，清理语流旧授权并重新请求")
@@ -144,6 +147,7 @@ class UpdateManager(QObject):
                 exc = storage_error(exc)
             message = str(exc) if isinstance(exc, updates.UpdateError) else "无法启动安装，原版未更改。"
             self.window.set_update_status(message, "重试")
+            self.window.show_update_manual_link()
             return
         self.ready = None  # The detached helper now owns this directory.
         self.host.quit_app()

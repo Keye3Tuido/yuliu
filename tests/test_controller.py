@@ -62,10 +62,12 @@ class FakeCapture:
         self.started = False
         self.stopped = False
         self.is_open = False
+        self.healthy_stream = True
 
     def start(self): self.started = True; self.is_open = True
     def stop(self): self.stopped = True; self.is_open = False
     def get_level(self): return self.level
+    def healthy(self): return self.healthy_stream
 
 
 class DummyWorker:
@@ -651,6 +653,79 @@ def test_no_microphone_does_not_start(env):
     controller._device_checker = lambda d: (False, "未检测到可用麦克风")
     assert not controller._try_start("toggle")
     assert controller.state == IDLE and not capture.started
+
+
+def test_unavailable_selected_microphone_refreshes_then_uses_default(env):
+    controller, inp, capture, asr, clock, notices, *_ = env
+    controller.config = replace(controller.config, microphone=7)
+    refreshed, switched, chosen = [], [], []
+    controller._device_refresher = lambda: refreshed.append(True)
+    controller._default_device_switcher = lambda: switched.append(True)
+    controller._device_checker = lambda device: (device is None, "" if device is None else "所选麦克风不存在")
+    controller._capture_factory = lambda device: chosen.append(device) or capture
+    assert controller._try_start("toggle")
+    assert controller.state == LISTENING
+    assert refreshed == [True] and switched == [True] and chosen == [None]
+    assert controller.config.microphone is None
+    assert any("切换到系统默认输入设备" in message for message, _ in notices)
+
+
+def test_refresh_recovers_selected_microphone_without_switching(env):
+    controller, inp, capture, asr, clock, notices, *_ = env
+    controller.config = replace(controller.config, microphone=7)
+    available = {"value": False}
+    refreshed, switched, chosen = [], [], []
+    def refresh():
+        refreshed.append(True)
+        available["value"] = True
+    controller._device_refresher = refresh
+    controller._default_device_switcher = lambda: switched.append(True)
+    controller._device_checker = lambda device: (device == 7 and available["value"], "")
+    controller._capture_factory = lambda device: chosen.append(device) or capture
+    assert controller._try_start("toggle")
+    assert refreshed == [True] and switched == [] and chosen == [7]
+    assert controller.config.microphone == 7
+    assert any("已自动刷新输入设备列表" in message for message, _ in notices)
+
+
+def test_capture_open_failure_refreshes_and_falls_back_to_default(env):
+    controller, inp, capture, asr, clock, notices, *_ = env
+    controller.config = replace(controller.config, microphone=7)
+    refreshed, switched, chosen = {"done": False}, [], []
+    controller._device_refresher = lambda: refreshed.__setitem__("done", True)
+    controller._default_device_switcher = lambda: switched.append(True)
+    def checker(device):
+        if not refreshed["done"]:
+            return True, ""
+        return device is None, "" if device is None else "不可用"
+    controller._device_checker = checker
+    class Broken(FakeCapture):
+        def start(self):
+            raise RuntimeError("无法打开麦克风")
+    broken = Broken(7)
+    good = FakeCapture(None)
+    def factory(device):
+        chosen.append(device)
+        return broken if device == 7 else good
+    controller._capture_factory = factory
+    assert controller._try_start("toggle")
+    assert controller.state == LISTENING
+    assert chosen == [7, None] and switched == [True]
+    assert controller.config.microphone is None and good.started
+    assert any("切换到系统默认输入设备" in message for message, _ in notices)
+
+
+def test_microphone_loss_during_dictation_stops_and_refreshes(env):
+    controller, inp, capture, asr, clock, notices, *_ = env
+    start(controller)
+    controller._capture.healthy = lambda: False
+    refreshed = []
+    controller._device_refresher = lambda: refreshed.append(True)
+    controller._device_checker = lambda device: (True, "")
+    controller._on_tick()
+    assert controller.state == FINALIZING
+    assert refreshed == [True]
+    assert any("麦克风连接异常" in message for message, _ in notices)
 
 
 def test_focus_loss_freezes_text_without_waiting_for_ai(env):

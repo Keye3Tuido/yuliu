@@ -33,10 +33,13 @@ def test_recheck_and_return_from_settings_are_silent(monkeypatch):
     app._input.permissions_ok.return_value = False, "missing"
     YuliuApp._on_permissions_check(app)
     app._input.prompt_permissions.assert_not_called()
+    app._input.renew_accessibility.assert_not_called()
     YuliuApp._on_permissions_requested(app)
-    app._input.prompt_permissions.assert_called_once()
+    app._input.renew_accessibility.assert_called_once()
+    app._input.prompt_permissions.assert_not_called()
     app._perm_timer.isActive.return_value = True
     YuliuApp._on_permissions_requested(app)
+    app._input.renew_accessibility.assert_called_once()
     app._perm_timer.start.assert_called_once()
     app._perm_polls = 59
     YuliuApp._poll_permissions(app)
@@ -47,8 +50,23 @@ def test_recheck_and_return_from_settings_are_silent(monkeypatch):
     YuliuApp._on_permissions_check(app)
     YuliuApp._on_permissions_requested(app)
     app._hotkeys.start.assert_called_once()
-    app._input.prompt_permissions.assert_called_once()
+    app._input.renew_accessibility.assert_called_once()
+    app._input.prompt_permissions.assert_not_called()
     assert app.window.set_permission_status.call_args.args[0] is True
+
+
+def test_authorize_falls_back_to_system_prompt_when_record_reset_is_rejected(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    app = Mock(_hotkeys_started=False, _hotkeys_disabled=False)
+    app._perm_timer.isActive.return_value = False
+    app._refresh_permissions = lambda: YuliuApp._refresh_permissions(app)
+    app._input.permissions_ok.return_value = (False, "missing")
+    app._input.renew_accessibility.side_effect = RuntimeError("reset rejected")
+    YuliuApp._on_permissions_requested(app)
+    app._input.renew_accessibility.assert_called_once()
+    app._input.prompt_permissions.assert_called_once()
+    app._perm_timer.start.assert_called_once()
 
 
 def test_trusted_listener_error_never_requests_access(monkeypatch):
@@ -61,6 +79,7 @@ def test_trusted_listener_error_never_requests_access(monkeypatch):
     YuliuApp._on_permissions_requested(app)
     app._input.permissions_ok.assert_called_once()
     app._input.prompt_permissions.assert_not_called()
+    app._input.renew_accessibility.assert_not_called()
     assert not app.window.set_permission_status.call_args.kwargs["can_request"]
 
 
@@ -71,6 +90,7 @@ def test_source_gui_never_prompts_or_uses_terminal_trust(monkeypatch):
     assert not YuliuApp._refresh_permissions(app)
     YuliuApp._on_permissions_requested(app)
     app._input.prompt_permissions.assert_not_called()
+    app._input.renew_accessibility.assert_not_called()
     app._hotkeys.start.assert_not_called()
     assert "Yuliu.command" in app.window.show_notice.call_args.args[0]
 

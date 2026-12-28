@@ -225,3 +225,13 @@ class MicrophoneCapture:
     def get_level(self) -> float:
         with self._lock:
             return self.level
+
+    def healthy(self) -> bool:
+        """The stream is still active; false means the capture cannot be used."""
+        stream = self._stream
+        if not self.is_open or stream is None:
+            return False
+        try:
+            return bool(stream.active)
+        except Exception:
+            return True

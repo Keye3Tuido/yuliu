@@ -91,6 +91,25 @@ QMenu { background: #111B2E; color: #E8F1FF; border: 1px solid #2A3D59; padding:
 QMenu::item { padding: 7px 22px 7px 12px; border-radius: 6px; }
 QMenu::item:selected { background: #1B3452; }
 QMenu::separator { height: 1px; background: #22334D; margin: 5px 8px; }
+QMessageBox {
+    background: @PANEL@;
+}
+QMessageBox QLabel {
+    color: @TEXT@;
+    background: transparent;
+    font-size: 13px;
+}
+QMessageBox QLabel#qt_msgbox_informativelabel { color: #C7D6EC; }
+QMessageBox QCheckBox { color: #D5E3F6; }
+QMessageBox QPushButton {
+    background: #172840; color: #DCEBFF; border: 1px solid #2B4262;
+    border-radius: 8px; padding: 7px 18px; min-width: 76px; font-weight: 600;
+}
+QMessageBox QPushButton:hover { background: #1D3352; border-color: #3B587E; }
+QMessageBox QPushButton:default {
+    background: @ACCENT@; color: @ACCENT_DARK@; border: 1px solid @ACCENT@; font-weight: 800;
+}
+QMessageBox QPushButton:default:hover { background: #93EFFF; }
 """
 
 

@@ -151,13 +151,14 @@ class YuliuApp(QObject):
         self._admin_hint_shown = False
         self._windows_elevated: bool | None = None
         self._perm_polls = 0
-        self._renew_sent = False
         self._perm_timer = QTimer(self)
         self._perm_timer.setInterval(1100)
         self._perm_timer.timeout.connect(self._poll_permissions)
 
         self.controller = DictationController(
-            self.config, self._input, None, self._hotkeys, corrector=None, parent=self
+            self.config, self._input, None, self._hotkeys, corrector=None, parent=self,
+            device_refresher=lambda: self._refresh_devices(notify=False, rescan=True),
+            default_device_switcher=self._use_default_microphone,
         )
         self.overlay = FloatingOverlay(self.controller)
         self.window = MainWindow(self.config, self.paths)
@@ -177,7 +178,6 @@ class YuliuApp(QObject):
         self.window.llm_action_requested.connect(self._on_llm_action)
         self.window.settings_saved.connect(self._on_settings_saved)
         self.window.permissions_requested.connect(self._on_permissions_requested)
-        self.window.renew_permissions_requested.connect(self._on_renew_permissions)
         self.window.permissions_rechecked.connect(self._on_permissions_check)
         if sys.platform == "darwin":
             self.qt_app.applicationStateChanged.connect(self._on_app_state_changed)
@@ -327,9 +327,9 @@ class YuliuApp(QObject):
                 pass
 
     # -- devices / permissions ------------------------------------------
-    def _refresh_devices(self, *, notify: bool = False) -> None:
+    def _refresh_devices(self, *, notify: bool = False, rescan: bool = False) -> None:
         try:
-            devices = refresh_input_devices() if notify else list_input_devices()
+            devices = refresh_input_devices() if (notify or rescan) else list_input_devices()
         except Exception:
             devices = []
         self.window.set_devices(devices, self.config.microphone)
@@ -338,6 +338,16 @@ class YuliuApp(QObject):
                 self.window.show_notice(f"检测到 {len(devices)} 个输入设备。", "info")
             else:
                 self.window.show_notice("没有检测到可用的输入设备。请连接麦克风后点击“刷新设备”。", "warn")
+
+    def _use_default_microphone(self) -> None:
+        cfg = replace(self.config, microphone=None)
+        try:
+            self.config_store.save(cfg)
+        except (OSError, UnicodeError):
+            pass
+        self.config = cfg
+        self.controller.update_config(cfg)
+        self._refresh_devices(notify=False)
 
     @staticmethod
     def _is_mac_source_run() -> bool:
@@ -381,8 +391,6 @@ class YuliuApp(QObject):
         if admin_suggestion and not getattr(self, "_admin_hint_shown", False):
             self.window.show_notice(admin_suggestion, "warn")
             self._admin_hint_shown = True
-        if sys.platform == "darwin":
-            self.window.set_renew_visible(self._can_request_permissions and self._renew_sent is not True)
         return ok
 
     def _on_app_state_changed(self, state) -> None:
@@ -397,7 +405,7 @@ class YuliuApp(QObject):
             self.window.show_notice("检查未通过，请查看设置页的权限说明。", "warn")
 
     def _on_permissions_requested(self) -> None:
-        YuliuApp._request_access(self, renew=False)
+        YuliuApp._request_access(self)
 
     def _after_update(self, token: str) -> None:
         if not confirm_start(token) or sys.platform != "darwin":
@@ -409,12 +417,12 @@ class YuliuApp(QObject):
         if repair:
             self._on_renew_permissions()
         else:
-            self.window.show_notice("更新完成。若辅助功能开着却不可用，请点“修复旧授权”。", "warn")
+            self.window.show_notice("更新完成。若辅助功能开着却不可用，请点“授权辅助功能”。", "warn")
 
     def _on_renew_permissions(self) -> None:
-        YuliuApp._request_access(self, renew=True)
+        YuliuApp._request_access(self)
 
-    def _request_access(self, *, renew: bool) -> None:
+    def _request_access(self) -> None:
         if YuliuApp._is_mac_source_run():
             self.window.show_notice("请退出源码进程，双击 Yuliu.command 启动独立的语流应用后再授权。请勿授权终端。", "warn")
             return
@@ -423,25 +431,18 @@ class YuliuApp(QObject):
             return
         if not self._can_request_permissions:
             return
-        if renew and (sys.platform != "darwin" or getattr(self, "_renew_sent", False) is True):
-            return
-        if not renew and sys.platform == "darwin" and self._perm_timer.isActive():
+        if sys.platform == "darwin" and self._perm_timer.isActive():
             self.window.show_notice("正在等待系统授权，请确认系统提示或点击“重新检查”。", "info")
             return
         try:
-            if renew:
-                self._renew_sent = True
-                self.window.set_renew_visible(False)
-                self._input.renew_accessibility()
+            if sys.platform == "darwin":
+                try:
+                    self._input.renew_accessibility()
+                except Exception:
+                    self._input.prompt_permissions()
             else:
                 self._input.prompt_permissions()
         except Exception:
-            # If macOS rejects the per-app reset, still request access through the public AX API.
-            if renew:
-                try:
-                    self._input.prompt_permissions()
-                except Exception:
-                    pass
             self.window.show_notice("系统未完成授权请求。请在“系统设置 → 隐私与安全性 → 辅助功能”确认语流，返回后自动检查。", "warn")
             self._perm_polls = 0
             self._perm_timer.start()
