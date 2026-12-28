@@ -24,6 +24,7 @@ _TOKEN_CHAR = re.compile(r"[A-Za-z0-9_]")
 _ASCII_WORD = re.compile(r"[A-Za-z0-9]+")
 _TIME_END = re.compile(r"(?:上午|下午|晚上|中午|凌晨)?[0-9零〇一二三四五六七八九十两点时分半秒年月日号:：]+$")
 _PUNCT_MAP = str.maketrans("。！？，；：", ".!?,;:")
+_TERMINAL_TAIL = re.compile("[" + re.escape(_BREAKS) + "]+$")
 
 
 def _strip_fillers(text: str) -> str:
@@ -194,6 +195,10 @@ class TranscriptState:
         self.corrected = ""
         self.in_flight: CorrectionRequest | None = None
         self._final_mode = False
+        # Terminal punctuation a non-final correction added to a pause-delimited
+        # fragment. Keep it out of the written prefix: drop it if speech goes on,
+        # write it when the utterance ends at that point.
+        self._soft_tail = ""
         self._changed_at = 0.0
         self._next_id = 1
         # Monotonic (first seen, raw end) snapshots of the unstable suffix.
@@ -210,6 +215,7 @@ class TranscriptState:
         text = text or ""
         if text == self.raw:
             return False
+        self._soft_tail = ""
         common = 0
         for before, after in zip(self.raw, text):
             if before != after:
@@ -373,7 +379,10 @@ class TranscriptState:
             context = self.corrected[-self.context_chars:]
             cached = self._accepted.get((generation, final, context, prepared))
             if cached is not None:
-                self._commit(end, cached)
+                piece, soft = self._hold_soft_tail(prepared, cached, final=final)
+                self._commit(end, piece)
+                if soft and end == len(self.raw):
+                    self._soft_tail = soft
                 continue
             break
         else:
@@ -413,7 +422,10 @@ class TranscriptState:
                 self._accepted[(generation, req.final, req.context, req.fragment)] = piece
         else:
             piece = req.fragment
-        self._commit(req.raw_end, piece or req.fragment)
+        piece, soft = self._hold_soft_tail(req.fragment, piece or req.fragment, final=req.final)
+        self._commit(req.raw_end, piece)
+        if soft and req.raw_end == len(self.raw):
+            self._soft_tail = soft
         self.in_flight = None
         return True
 
@@ -429,9 +441,27 @@ class TranscriptState:
         return req
 
     def _commit(self, end: int, piece: str) -> None:
+        self._soft_tail = ""
         self.corrected = self._join(piece)
         self.corrected_len = end
         self._boundaries.append((end, len(self.corrected)))
+
+    def _hold_soft_tail(self, fragment: str, piece: str, *, final: bool) -> tuple[str, str]:
+        """Split terminal punctuation the model added to a still-open fragment.
+
+        The proofreader sees only a pause-delimited prefix and may finish an
+        unfinished word (为什么有什 -> 为什么有什？). Committing that mark would
+        split the word once the ASR continues. Hold it as a provisional tail.
+        Punctuation already supplied by the ASR stays in the body.
+        """
+        if (final or not piece or self._translation_target or self._cleanup_prompt
+                or _TERMINAL_TAIL.search(fragment)):
+            return piece, ""
+        match = _TERMINAL_TAIL.search(piece)
+        if match is None:
+            return piece, ""
+        body = piece[:match.start()].rstrip()
+        return (body, match.group(0)) if body else (piece, "")
 
     def _join(self, tail: str) -> str:
         # ASR may append punctuation after the model already supplied it.
@@ -446,6 +476,8 @@ class TranscriptState:
         if not self.raw:
             return ""
         tail = normalize_fragment(self.raw[self.corrected_len:], strip=False)
+        if self._final_mode and self._soft_tail and not tail:
+            return (self.corrected + self._soft_tail).strip()
         return self._join(tail).strip()
 
     @property

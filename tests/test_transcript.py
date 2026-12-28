@@ -67,8 +67,10 @@ def test_stability_and_correction_flow():
     assert st.next_request(1, t + 0.8, final=False) is None  # single flight
     assert st.accept_correction(req.id, 1, "我们明天去。", accepted=True)
     assert st.corrected_len == 5
-    assert st.display == "我们明天去。"
+    assert st.display == "我们明天去"  # model-added stop waits for the utterance end
     assert req.raw_end == 5
+    assert st.next_request(1, t + 0.9, final=True) is None
+    assert st.display == "我们明天去。"
 
 
 def test_correction_cannot_apply_to_stale_or_changed_fragment():
@@ -158,7 +160,7 @@ def test_continuous_appends_age_only_unchanged_prefix():
     assert st.next_request(1, 0.20) is None
     st.update_raw("第一段话新内容继续", 0.21)
     assert st.accept_correction(req.id, 1, "开头。", accepted=True)
-    assert st.display == "开头。新内容继续"
+    assert st.display == "开头新内容继续"
 
 
 def test_pause_allows_short_stable_segment_but_not_immediate_submission():
@@ -254,6 +256,58 @@ def test_no_duplicate_when_asr_punctuation_arrives_after_correction():
     assert st.display == "需要复核。"
     assert st.next_request(1, 0.3, final=True) is None
     assert st.display == "需要复核。" and st.final_complete
+
+
+def test_pause_added_question_mark_is_dropped_when_speech_continues():
+    st = TranscriptState(min_correction_chars=4)
+    st.update_raw("为什么有什", 0)
+    assert st.tick(1.0)
+    req = st.next_request(1, 1.0)
+    assert req is not None and req.fragment == "为什么有什"
+    assert st.accept_correction(req.id, 1, "为什么有什？", accepted=True)
+    assert st.display == "为什么有什"
+    st.update_raw("为什么有什么问题吗？", 1.1)
+    final = st.next_request(1, 1.2, final=True)
+    assert final is not None and final.fragment == "么问题吗？"
+    assert st.accept_correction(final.id, 1, "么问题吗？", accepted=True)
+    assert st.next_request(1, 1.3, final=True) is None
+    assert st.display == "为什么有什么问题吗？"
+
+
+def test_pause_added_punctuation_survives_when_dictation_stops():
+    st = TranscriptState(min_correction_chars=4)
+    st.update_raw("为什么有什么问题吗", 0)
+    assert st.tick(1.0)
+    req = st.next_request(1, 1.0)
+    assert req is not None and req.fragment == "为什么有什么问题吗"
+    assert st.accept_correction(req.id, 1, "为什么有什么问题吗？", accepted=True)
+    assert st.display == "为什么有什么问题吗"
+    assert st.next_request(1, 1.1, final=True) is None
+    assert st.display == "为什么有什么问题吗？" and st.final_complete
+
+
+def test_asr_punctuation_already_in_fragment_is_not_held_back():
+    st = TranscriptState(min_correction_chars=4)
+    st.update_raw("我们下午去公园吧，", 0)
+    assert st.tick(1.0)
+    req = st.next_request(1, 1.0)
+    assert st.accept_correction(req.id, 1, "我们下午去公园吧。", accepted=True)
+    assert st.display == "我们下午去公园吧。"
+
+
+def test_pause_punctuation_does_not_land_when_asr_already_continued():
+    st = TranscriptState(min_correction_chars=4)
+    st.update_raw("为什么有什", 0)
+    assert st.tick(1.0)
+    req = st.next_request(1, 1.0)
+    assert req is not None and req.fragment == "为什么有什"
+    st.update_raw("为什么有什么问题吗", 0.99)
+    assert st.accept_correction(req.id, 1, "为什么有什？", accepted=True)
+    assert st.display == "为什么有什么问题吗"
+    tail = st.next_request(1, 1.1, final=True)
+    assert tail is not None and tail.fragment == "么问题吗"
+    assert st.accept_correction(tail.id, 1, "么问题吗？", accepted=True)
+    assert st.display == "为什么有什么问题吗？"
 
 
 def test_long_identifiers_stay_intact_and_do_not_block_following_sentence():
