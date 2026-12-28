@@ -39,6 +39,8 @@ public final class DictationService extends Service {
     private boolean abandoned;
     private boolean closing, loaded, registered;
     private boolean paused;
+    private boolean clipboardUtterance;
+    private PadNotice notice;
     private int wakeChecks;
     private final Runnable wakeCheck = this::restoreStandby;
     private final BroadcastReceiver screen = new BroadcastReceiver() {
@@ -49,6 +51,7 @@ public final class DictationService extends Service {
                 paused = true;
                 EditorSession.discardPending();
                 clearCaption();
+                clearNotice();
                 pad.setPaused(true);
                 cancel();
                 render();
@@ -92,9 +95,20 @@ public final class DictationService extends Service {
     void padMoved() {
         if (pad == null) return;
         if (caption != null) caption.place(pad.anchor());
+        if (notice != null) notice.place(pad.anchor());
     }
 
     private void clearCaption() { if (caption!=null) { caption.hide(); caption=null; } }
+    private void clearNotice() { if (notice!=null) { notice.hide(); notice=null; } }
+    private void showNotice(String text) {
+        if (pad==null || closing) return;
+        if (notice==null) notice=new PadNotice(pad.anchor());
+        notice.show(pad.anchor(),text);
+    }
+
+    /** Android 13+ direct input unavailable: fall back to copying the final text. */
+    boolean clipboardMode() { return Build.VERSION.SDK_INT >= 33 && !DirectInput.connected; }
+    boolean clipboardUtterance() { return clipboardUtterance; }
     static boolean canRecord(Context c) {
         return c.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
                 && Settings.canDrawOverlays(c);
@@ -170,14 +184,28 @@ public final class DictationService extends Service {
         if (action == Press.Action.NONE) return;
         if (action == Press.Action.START) {
             if (!canRecord(this)) { shutdown("麦克风或悬浮窗权限已关闭"); return; }
-            destination = new EditorSession.Stream();
-            if (!destination.attach() || locked()) {
-                if (destination != null) destination.cancel();
+            clearNotice();
+            main.removeCallbacks(checkEditor);
+            clipboardUtterance = clipboardMode();
+            if (clipboardUtterance) {
                 destination = null;
-                press.end(true);
-                status = "请先点选可编辑的非密码输入框，并确认输入服务已连接";
-                render();
-                return;
+                if (locked()) {
+                    clipboardUtterance = false;
+                    press.end(true);
+                    status = "请先解锁后再听写";
+                    render();
+                    return;
+                }
+            } else {
+                destination = new EditorSession.Stream();
+                if (!destination.attach() || locked()) {
+                    if (destination != null) destination.cancel();
+                    destination = null;
+                    press.end(true);
+                    status = "请先点选可编辑的非密码输入框，并确认输入服务已连接";
+                    render();
+                    return;
+                }
             }
             abandoned = false;
             status = "正在开麦…";
@@ -201,7 +229,7 @@ public final class DictationService extends Service {
         } else {
             main.removeCallbacks(limit);
             abandoned = action == Press.Action.CANCEL;
-            if (abandoned) { clearCaption(); destination.cancel(); }
+            if (abandoned) { clearCaption(); clearNotice(); if (destination != null) destination.cancel(); }
             current.end(abandoned);
             status = abandoned ? "已取消" : "正在收尾…";
         }
@@ -209,13 +237,20 @@ public final class DictationService extends Service {
     }
 
     private void showPartial(long id,String text) {
-        if (id!=session || closing || abandoned || current==null || destination==null) return;
+        if (id!=session || closing || abandoned || current==null) return;
         if (locked() || !canRecord(this)) {
-            EditorSession.discardPending();
+            if (!clipboardUtterance) EditorSession.discardPending();
             cancel();
             return;
         }
         try {
+            if (clipboardUtterance) {
+                if (text.isEmpty()) { clearCaption(); return; }
+                if (caption==null) caption=new LiveCaption(pad.anchor());
+                caption.show(pad.anchor(),text);
+                return;
+            }
+            if (destination==null) return;
             text = destination.preview(text);
             if (text.isEmpty() || abandoned || closing) { clearCaption(); return; }
             if (caption==null) caption=new LiveCaption(pad.anchor());
@@ -231,6 +266,7 @@ public final class DictationService extends Service {
 
     void focusLost() {
         if (current == null || closing || abandoned) return;
+        if (clipboardUtterance) return;
         clearCaption();
         destination.detach();
         if (!listening()) return; // Never follow a moved caret during finalization.
@@ -242,8 +278,11 @@ public final class DictationService extends Service {
     private void complete(String text, String error) {
         if (closing) return;
         clearCaption();
+        clearNotice();
         main.removeCallbacks(limit);
         press.end(true);
+        boolean clipboard = clipboardUtterance;
+        clipboardUtterance = false;
         current = null;
         main.removeCallbacks(checkEditor);
         EditorSession.Stream target = destination;
@@ -253,8 +292,13 @@ public final class DictationService extends Service {
             else if (!error.isEmpty()) status = error;
             else if (text.isEmpty()) status = "没有听清，请重试";
             else if (locked() || !canRecord(this)) {
-                EditorSession.discardPending();
+                if (!clipboard) EditorSession.discardPending();
                 status = "未解锁或权限已关闭，本段未写入";
+            } else if (clipboard) {
+                if (copyToClipboard(text)) {
+                    status = "内容已录入剪贴板";
+                    showNotice("内容已录入剪贴板");
+                } else status = "未能写入剪贴板，请重试";
             } else if (!target.send(text, () -> {
                 status = "未确认最终写入，输入框可能保留预览";
                 render();
@@ -264,9 +308,24 @@ public final class DictationService extends Service {
         } catch (RuntimeException unavailable) {
             status = "未确认最终写入，输入框可能保留预览";
         } finally {
-            target.cancel();
+            if (target != null) target.cancel();
         }
         render();
+    }
+
+    private boolean copyToClipboard(String text) {
+        try {
+            ClipboardManager clipboard = getSystemService(ClipboardManager.class);
+            if (clipboard == null) return false;
+            ClipData clip = ClipData.newPlainText("语流听写", text);
+            if (Build.VERSION.SDK_INT >= 33) {
+                PersistableBundle extras = new PersistableBundle();
+                extras.putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true);
+                clip.getDescription().setExtras(extras);
+            }
+            clipboard.setPrimaryClip(clip);
+            return true;
+        } catch (RuntimeException unavailable) { return false; }
     }
 
     boolean isLoaded() { return loaded; }
@@ -287,10 +346,11 @@ public final class DictationService extends Service {
         main.removeCallbacks(checkEditor);
         if (current == null) return;
         clearCaption();
+        clearNotice();
         if (press.recording()) act(press.end(true));
         else {
             abandoned = true;
-            destination.cancel();
+            if (destination != null) destination.cancel();
             current.end(true);
         }
     }
@@ -320,9 +380,11 @@ public final class DictationService extends Service {
         if (current!=null) current.end(true);
         if (active == this) EditorSession.discardPending();
         destination = null;
+        clipboardUtterance = false;
         main.removeCallbacks(checkEditor);
         if (registered) unregisterReceiver(screen);
         clearCaption();
+        clearNotice();
         if (pad!=null) pad.close();
         mic.shutdown();
         engineThread.execute(() -> { if (model!=null) { model.close();model=null; } });

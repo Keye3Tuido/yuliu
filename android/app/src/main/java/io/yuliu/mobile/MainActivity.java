@@ -132,7 +132,7 @@ public final class MainActivity extends Activity {
         LinearLayout keys = box(wide); add(body, keys, 14, false);
         gesture(keys, "轻点图标", "轻点后等图标亮起再开口，再点一次结束");
         gesture(keys, "按住说话", "按住约 330 毫秒，等图标亮起再开口，松手结束");
-        text(body, "焦点离开原输入框时停止，不写入其他位置。", 12, MUTED, false, 10);
+        TextView note = text(body, "焦点离开原输入框时停止，不写入其他位置。", 12, MUTED, false, 10);
         LinearLayout lower = box(wide); add(page, lower, 16, false);
         LinearLayout access = panel(lower, false, wide, 0);
         text(access, "听写控制", 16, TEXT, true, 0);
@@ -151,13 +151,16 @@ public final class MainActivity extends Activity {
             boolean direct=inputState==HomeState.Input.CONNECTED;
             ModelFiles transfer=ModelFiles.running;
             boolean preparing=transfer!=null && transfer.automatic;
+            boolean clipboard=Build.VERSION.SDK_INT>=33 && (inputState!=HomeState.Input.CONNECTED
+                    || (live() && DictationService.active.clipboardUtterance()));
+            note.setText(clipboard ? "识别结束后自动复制到剪贴板，不会自动写入当前输入框。" : "焦点离开原输入框时停止，不写入其他位置。");
             HomeState state=HomeState.resolve(transfer!=null,DictationService.starting,inputState,overlay,audio,
                     library.ready(ModelLibrary.ASR,library.selected(ModelLibrary.ASR)),DictationService.modelFailed,
-                    live() ? DictationService.active.homeState() : null);
+                    live() ? DictationService.active.homeState() : null,clipboard);
             String message=preparing ? "正在离线解压内置模型，请等待底部任务完成或取消后重试。"
                     : state==HomeState.LOADING ? DictationService.status : state.help;
-            title.setText(state.title); help.setText(message);
-            keys.setVisibility(state==HomeState.READY ? View.VISIBLE : View.GONE);
+            title.setText(state==HomeState.CLIPBOARD && inputState==HomeState.Input.WAITING ? "无障碍等待连接" : state.title); help.setText(message);
+            keys.setVisibility(state==HomeState.READY || state==HomeState.CLIPBOARD_READY ? View.VISIBLE : View.GONE);
             boolean waiting=state==HomeState.TRANSFER || state==HomeState.STARTING;
             start.setEnabled(!waiting || preparing); start.setAlpha(waiting ? 0.6f : 1f);
             start.setText(live() && state!=HomeState.LOADING ? "关闭待命" : state.action);
@@ -440,15 +443,15 @@ public final class MainActivity extends Activity {
         text(page, "麦克风、悬浮窗、输入权限与应用更新。", 13, MUTED, false, 5);
         LinearLayout input = panel(page, false, false, 16);
         if (Build.VERSION.SDK_INT >= 33) {
-            text(input, "无障碍直接输入（必需）", 18, TEXT, true, 0);
+            text(input, "无障碍直接输入（可选）", 18, TEXT, true, 0);
             TextView details=text(input, "", 14, MUTED, false, 10);
             TextView manage=action(this, "打开无障碍设置", v -> directSettings());
             add(input,manage,10,false);
             bindings.add(()->{
                 boolean waiting=inputState==HomeState.Input.WAITING;
                 boolean ready=inputState==HomeState.Input.CONNECTED;
-                details.setText(ready ? "已连接，可继续使用当前键盘。" : waiting ? HomeState.BINDING.help
-                        : inputState==HomeState.Input.UNKNOWN ? HomeState.CHECK_INPUT.help : HomeState.INPUT.help);
+                details.setText(ready ? "已连接，可继续使用当前键盘。"
+                        : "无障碍未开启或未连接：将自动使用剪贴板模式，识别结束后复制到剪贴板，请长按输入框选择「粘贴」。");
                 manage.setVisibility(ready ? View.GONE : View.VISIBLE);
                 manage.setText(waiting ? "查看系统连接状态" : "打开无障碍设置");
             });
@@ -461,6 +464,7 @@ public final class MainActivity extends Activity {
         LinearLayout background = panel(page, false, false, 14);
         text(background, "无障碍权限与后台运行", 18, TEXT, true, 0);
         text(background, "应用被系统关闭后，需要重新开启无障碍权限；建议允许语流后台运行，这样只需在手机重启之后重新开启一次。", 14, MUTED, false, 10);
+        text(background, "无障碍未开启或未连接时，会自动使用剪贴板模式：识别结束后把文字复制到剪贴板，需要长按输入框粘贴。", 14, MUTED, false, 6);
         text(background, "开启无障碍后直接返回语流即可，无需重新打开应用。若仍显示未开启，请再点「打开无障碍设置」确认开关已开启并在系统弹窗中允许。", 14, MUTED, false, 6);
         text(background, "为了在后台保持运行，请完成下方「后台运行权限」中的系统设置。", 14, MUTED, false, 6);
         LinearLayout backgroundPermissions = panel(page, false, false, 14);
@@ -600,9 +604,7 @@ public final class MainActivity extends Activity {
         if (!library.ready(ModelLibrary.ASR,library.selected(ModelLibrary.ASR))) {
             section=1; display(); hint("识别模型未准备好，请切换内置模型后重试"); return;
         }
-        HomeState.Input connection=inputStatus();
-        if (connection==HomeState.Input.DISABLED) { directSettings(); return; }
-        if (connection!=HomeState.Input.CONNECTED) { setup(); return; }
+        if (Build.VERSION.SDK_INT < 33 && inputStatus()!=HomeState.Input.CONNECTED) { setup(); return; }
         if (!Settings.canDrawOverlays(this)) {openOverlaySettings();return;}
         if (!allowed(Manifest.permission.RECORD_AUDIO)) {ask(Manifest.permission.RECORD_AUDIO,31);return;}
         try {

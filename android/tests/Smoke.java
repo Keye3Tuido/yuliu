@@ -216,12 +216,65 @@ public final class Smoke extends Instrumentation {
         require(text.contains("你好")&&text.contains("语音")&&text.contains("文字"),"bad synthetic text: "+text);
         report.append(hold?" HOLD_OK":" TAP_OK");
     }
+
+    /** No sound: inject the fixture PCM into the live service and verify clipboard fallback. */
+    private void verifyClipboardFallback() throws Exception {
+        require(Build.VERSION.SDK_INT>=33,"clipboard fallback requires API 33+");
+        require(!DirectInput.connected && service.clipboardMode(),"accessibility unexpectedly connected");
+        require(!hasEditor(),"unexpected editor session");
+        CountDownLatch started=new CountDownLatch(1);
+        allowCapture=new CountDownLatch(1);
+        CountDownLatch gate=allowCapture;
+        ((ExecutorService)field(service,"mic")).execute(()->{
+            started.countDown();
+            try {gate.await(25,TimeUnit.SECONDS);} catch (InterruptedException e){Thread.currentThread().interrupt();}
+        });
+        require(started.await(2,TimeUnit.SECONDS),"cannot guard microphone");
+        long t=SystemClock.uptimeMillis();
+        touch(MotionEvent.ACTION_DOWN,t);
+        touch(MotionEvent.ACTION_UP,t+40);
+        until("clipboard dictation did not start",2200,()->field(service,"current")!=null);
+        require((boolean)field(service,"clipboardUtterance"),"not in clipboard mode");
+        Utterance u=(Utterance)field(service,"current");
+        @SuppressWarnings("unchecked") BlockingQueue<short[]> samples=(BlockingQueue<short[]>)field(u,"pending");
+        try(InputStream in=getContext().getAssets().open("fixture.pcm")){
+            byte[] bytes=new byte[640];int size;
+            while((size=in.read(bytes))>0){
+                short[] frame=new short[size/2];
+                ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(frame);
+                require(samples.offer(frame,4,TimeUnit.SECONDS),"decoder stalled");
+            }
+        }
+        until("clipboard preview",6000,()->field(service,"caption")!=null);
+        touch(MotionEvent.ACTION_DOWN,t+5100);
+        touch(MotionEvent.ACTION_UP,t+5140);
+        require((boolean)field(u,"stop"),"unexpected live microphone");
+        gate.countDown();
+        until("finish",12000,()->field(service,"current")==null);
+        require("内容已录入剪贴板".equals(DictationService.status),"status="+DictationService.status);
+        final String[] clip=new String[1];
+        runOnMainSync(()->{
+            ClipboardManager manager=(ClipboardManager)target.getSystemService(Context.CLIPBOARD_SERVICE);
+            ClipData data=manager==null?null:manager.getPrimaryClip();
+            if (data!=null && data.getItemCount()>0) clip[0]=String.valueOf(data.getItemAt(0).getText());
+        });
+        require(clip[0]!=null && clip[0].contains("你好") && clip[0].contains("语音") && clip[0].contains("文字"),"clipboard="+clip[0]);
+        PadNotice notice=(PadNotice)field(service,"notice");
+        require(notice!=null,"no notice");
+        TextView line=(TextView)field(notice,"line");
+        require((boolean)field(notice,"shown") && "内容已录入剪贴板".contentEquals(line.getText()),"notice not shown");
+        require(line.isAttachedToWindow() && line.getAlpha()>0.5f,"notice not visible");
+        SystemClock.sleep(1450);
+        require(!(boolean)field(notice,"shown"),"notice did not fade");
+        report.append(" CLIPBOARD_COPY_OK NOTICE_FADE_OK");
+    }
     @Override public void onStart(){
         Bundle out=new Bundle();int code=Activity.RESULT_CANCELED;
         android.util.Log.i("YuliuSmoke","onStart");
         try{
             boolean liveAudio="acoustic".equals(probe) || "soundbox".equals(probe);
-            if (!liveAudio && !probe.isEmpty()) { ModelProbe.run(this,probe,report); code=Activity.RESULT_OK; return; }
+            boolean clipboardProbe="clipboard".equals(probe);
+            if (!liveAudio && !clipboardProbe && !probe.isEmpty()) { ModelProbe.run(this,probe,report); code=Activity.RESULT_OK; return; }
             ModelLibrary choices=new ModelLibrary(getTargetContext());
             require(ModelLibrary.DEFAULT.equals(choices.selected(ModelLibrary.ASR)) && ModelLibrary.DEFAULT.equals(choices.selected(ModelLibrary.FIX)),"requires default offline models");
             android.util.Log.i("YuliuSmoke","models default ok");
@@ -238,6 +291,9 @@ public final class Smoke extends Instrumentation {
             service=DictationService.active;
             report.append(" LOAD_MS=").append(SystemClock.elapsedRealtime()-t);
             if (liveAudio) { acoustic("acoustic".equals(probe)); report.append(" PASS");code=Activity.RESULT_OK;return; }
+            if (clipboardProbe) { verifyClipboardFallback(); report.append(" PASS");code=Activity.RESULT_OK;return; }
+            boolean clipboardOnly=service.clipboardMode();
+            if (clipboardOnly) { verifyClipboardFallback(); }
             runOnMainSync(()->require(page.moveTaskToBack(true),"no background"));
             until("background",4000,()->!page.hasWindowFocus());
             runOnMainSync(()->{
@@ -255,7 +311,8 @@ public final class Smoke extends Instrumentation {
                 report.append(" STANDBY_OK");
             });
             verifyMicTimingOnly();
-            synthetic(false,false);synthetic(true,false);synthetic(true,true);
+            if (clipboardOnly) report.append(" DIRECT_SYNTHETIC_SKIPPED");
+            else { synthetic(false,false);synthetic(true,false);synthetic(true,true); }
             runOnMainSync(()->{target.stopService(new Intent(target,DictationService.class));});
             until("shutdown",6000,()->DictationService.active==null);
             report.append(" STOPPED PASS");code=Activity.RESULT_OK;

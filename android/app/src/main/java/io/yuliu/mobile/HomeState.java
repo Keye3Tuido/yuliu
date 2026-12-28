@@ -8,6 +8,10 @@ enum HomeState {
     BINDING("直接输入已开启", "正在等待系统连接服务，无需重复授权。若长时间未连接，可查看连接说明。", "查看连接说明"),
     CHECK_INPUT("直接输入尚未连接", "无法读取系统开关状态，请在设置中核对连接。", "查看连接说明"),
     KEYBOARD("设置语音输入法", "请先启用「语流 · 语音输入法」，再切换到它。", "设置语音输入法"),
+    CLIPBOARD("无障碍未开启", "将使用剪贴板模式：识别结束后自动把文字复制到剪贴板，请长按输入框选择「粘贴」。", "开启悬浮听写"),
+    CLIPBOARD_READY("已就绪 · 剪贴板模式", "点选输入框后轻点或按住悬浮图标；识别结束后自动复制到剪贴板，长按输入框粘贴。", "关闭待命"),
+    CLIPBOARD_LISTENING("正在听写 · 剪贴板模式", "识别结束后会自动复制到剪贴板。", "关闭待命"),
+    CLIPBOARD_FINISHING("正在收尾 · 剪贴板模式", "本段结束后会自动复制到剪贴板。", "关闭待命"),
     OVERLAY("需要悬浮窗权限", "允许语流在其他应用上显示听写图标。", "允许悬浮窗"),
     AUDIO("需要麦克风权限", "请允许语流在听写时使用麦克风。", "允许麦克风"),
     STARTING("正在启动悬浮听写", "正在准备识别模型，请稍候。", "正在启动…"),
@@ -25,24 +29,32 @@ enum HomeState {
 
     enum Pad { DISABLED, READY, STARTING, RECORDING, FINISHING }
     Pad pad(boolean editor, boolean micReady) {
-        if (this==FINISHING) return Pad.FINISHING;
-        if (this==LISTENING) return micReady ? Pad.RECORDING : Pad.STARTING;
+        if (this==FINISHING || this==CLIPBOARD_FINISHING) return Pad.FINISHING;
+        if (this==LISTENING || this==CLIPBOARD_LISTENING) return micReady ? Pad.RECORDING : Pad.STARTING;
         if (!editor) return Pad.DISABLED;
-        return this==READY ? Pad.READY : Pad.STARTING;
+        return this==READY || this==CLIPBOARD_READY ? Pad.READY : Pad.STARTING;
     }
 
     static HomeState resolve(boolean transfer,boolean starting,Input input,boolean overlay,boolean mic,
-                             boolean available,boolean failed,HomeState service) {
+                             boolean available,boolean failed,HomeState service,boolean clipboard) {
         if (transfer) return TRANSFER;
         if (starting) return STARTING;
         if (!available && service==null) return MISSING;
         if (input==Input.LEGACY) return KEYBOARD;
-        if (input==Input.WAITING) return BINDING;
-        if (input==Input.UNKNOWN) return CHECK_INPUT;
-        if (input!=Input.CONNECTED) return INPUT;
+        if (!clipboard) {
+            if (input==Input.WAITING) return BINDING;
+            if (input==Input.UNKNOWN) return CHECK_INPUT;
+            if (input!=Input.CONNECTED) return INPUT;
+        }
         if (!overlay) return OVERLAY;
         if (!mic) return AUDIO;
-        if (service!=null) return service;
-        return failed ? FAILED : IDLE;
+        if (service!=null) {
+            if (!clipboard) return service;
+            if (service==LOADING) return LOADING;
+            if (service==LISTENING) return CLIPBOARD_LISTENING;
+            if (service==FINISHING) return CLIPBOARD_FINISHING;
+            return CLIPBOARD_READY;
+        }
+        return failed ? FAILED : clipboard ? CLIPBOARD : IDLE;
     }
 }

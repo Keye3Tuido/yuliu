@@ -178,7 +178,7 @@ final class FloatingPad {
                 else bottom = Math.max(bottom, obscured);
             }
         }
-        bounds.fit(width, height, size, Ui.dp(context, 8), left, top, right, bottom, ime, imeVisible, EditorSession.hasEditor());
+        bounds.fit(width, height, size, Ui.dp(context, 8), left, top, right, bottom, ime, imeVisible, active());
         position();
     }
 
@@ -191,10 +191,14 @@ final class FloatingPad {
 
     void show(HomeState state, boolean micReady, boolean failed) {
         if (closed) return;
-        boolean recording=state==HomeState.LISTENING;
+        boolean recording=state==HomeState.LISTENING || state==HomeState.CLIPBOARD_LISTENING;
         if (!recording && (this.recording || gesture.holding())) cancelTouch(false);
         this.recording = recording;
-        key.show(state.pad(EditorSession.hasEditor(),micReady),failed);
+        key.show(state.pad(active(),micReady),failed);
+    }
+
+    private boolean active() {
+        return owner.clipboardMode() || owner.clipboardUtterance() || EditorSession.hasEditor();
     }
 
     void setPaused(boolean paused) {
