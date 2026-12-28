@@ -2,6 +2,7 @@ package io.yuliu.mobile;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.app.AlertDialog;
 import android.content.*;
 import android.content.pm.PackageManager;
@@ -460,15 +461,22 @@ public final class MainActivity extends Activity {
         LinearLayout background = panel(page, false, false, 14);
         text(background, "无障碍权限与后台运行", 18, TEXT, true, 0);
         text(background, "应用被系统关闭后，需要重新开启无障碍权限；建议允许语流后台运行，这样只需在手机重启之后重新开启一次。", 14, MUTED, false, 10);
-        text(background, "vivo / iQOO（OriginOS）", 14, ACCENT, true, 10);
-        text(background, "开启无障碍后，直接按 Home 键回到桌面，再从桌面打开语流；不要按返回键退回无障碍列表。", 14, MUTED, false, 6);
-        text(background, "权限管理：设置 → 应用 → 权限管理 → 语流听写，允许「关联启动」「悬浮窗」「后台弹出界面」。", 14, MUTED, false, 6);
-        text(background, "后台耗电：设置 → 应用 → 应用管理 → 语流听写 → 电量 → 后台耗电管理，选择「允许后台耗电」。", 14, MUTED, false, 6);
-        text(background, "荣耀手机", 14, ACCENT, true, 10);
-        text(background, "在「应用 → 应用管理 → 语流听写 → 耗电详情 → 启动管理」中，启用「手动管理 → 允许后台运行」。", 14, MUTED, false, 6);
+        text(background, "开启无障碍后直接返回语流即可，无需重新打开应用。若仍显示未开启，请再点「打开无障碍设置」确认开关已开启并在系统弹窗中允许。", 14, MUTED, false, 6);
+        text(background, "为了在后台保持运行，请完成下方「后台运行权限」中的系统设置。", 14, MUTED, false, 6);
+        LinearLayout backgroundPermissions = panel(page, false, false, 14);
+        text(backgroundPermissions, "后台运行权限", 18, TEXT, true, 0);
+        text(backgroundPermissions, "点「去设置」打开系统页面，按提示允许语流在后台运行。", 14, MUTED, false, 10);
+        if (SystemPages.hasVivoBackground(this)) {
+            permissionLink(backgroundPermissions, "关联启动", v -> openVivoBackground("关联启动"));
+            permissionLink(backgroundPermissions, "后台弹出界面", v -> openVivoBackground("后台弹出界面"));
+            permissionLink(backgroundPermissions, "后台耗电", v -> openBackgroundPower());
+        } else {
+            if (SystemPages.hasAutostart(this)) permissionLink(backgroundPermissions, "自启动", v -> openAutostart());
+            permissionLink(backgroundPermissions, "电池优化", v -> openBackgroundPower());
+        }
         LinearLayout perm = panel(page, false, false, 14);
         text(perm, "听写权限", 18, TEXT, true, 0);
-        permission(perm, "悬浮窗", () -> Settings.canDrawOverlays(this), v -> openSettings(Settings.ACTION_MANAGE_OVERLAY_PERMISSION));
+        permission(perm, "悬浮窗", () -> Settings.canDrawOverlays(this), v -> openOverlaySettings());
         permission(perm, "麦克风", () -> allowed(Manifest.permission.RECORD_AUDIO), v -> ask(Manifest.permission.RECORD_AUDIO, 31));
         if (Build.VERSION.SDK_INT >= 33) permission(perm, "通知（可选）",
                 () -> allowed(Manifest.permission.POST_NOTIFICATIONS), v -> ask(Manifest.permission.POST_NOTIFICATIONS, 32));
@@ -525,6 +533,11 @@ public final class MainActivity extends Activity {
         TextView button = action(this, "", open); add(row, button, 6, false);
         bindings.add(() -> button.setText(enabled.getAsBoolean() ? "已允许" : "去开启"));
     }
+    private void permissionLink(LinearLayout parent, String name, View.OnClickListener open) {
+        LinearLayout row = box(true); add(parent, row, 10, false);
+        add(row, label(this, name, 15, TEXT, false), 0, true);
+        add(row, action(this, "去设置", open), 6, false);
+    }
 
     private HomeState.Input inputState;
     private HomeState.Input inputStatus() {
@@ -540,10 +553,9 @@ public final class MainActivity extends Activity {
         catch (ActivityNotFoundException | SecurityException unavailable) { return false; }
     }
     private void directSettings() {
-        String service=new ComponentName(this,DirectInput.class).flattenToString();
-        Intent detail=new Intent("android.settings.ACCESSIBILITY_DETAILS_SETTINGS")
-                .putExtra(Intent.EXTRA_COMPONENT_NAME,service);
-        if (!openSystemPage(detail)) system(Settings.ACTION_ACCESSIBILITY_SETTINGS);
+        if (!SystemPages.accessibility(this, new ComponentName(this, DirectInput.class), this::openSystemPage, this::hint)) {
+            hint(SystemPages.ACCESSIBILITY_MANUAL);
+        }
     }
     private void system(String action) {
         if (!openSystemPage(new Intent(action))) hint("请在系统设置中手动打开");
@@ -555,6 +567,26 @@ public final class MainActivity extends Activity {
     private void openSettings(String action){
         if (!openSystemPage(new Intent(action,Uri.fromParts("package",getPackageName(),null))))
             hint("请在系统设置的应用权限中开启");
+    }
+    private void openOverlaySettings(){
+        if (!SystemPages.overlay(this, this::openSystemPage, this::hint)) {
+            hint(SystemPages.OVERLAY_MANUAL);
+        }
+    }
+    private void openVivoBackground(String name){
+        if (!SystemPages.openVivoBackground(this, name, this::openSystemPage, this::hint)) {
+            hint(SystemPages.BACKGROUND_MANUAL);
+        }
+    }
+    private void openAutostart(){
+        if (!SystemPages.openAutostart(this, this::openSystemPage, this::hint)) {
+            hint(SystemPages.AUTOSTART_MANUAL);
+        }
+    }
+    private void openBackgroundPower(){
+        if (!SystemPages.openBackgroundPower(this, this::openSystemPage, this::hint)) {
+            hint(SystemPages.BATTERY_MANUAL);
+        }
     }
     private void ask(String perm,int id){
         if (allowed(perm) || (getPreferences(0).getBoolean(perm,false)&&!shouldShowRequestPermissionRationale(perm)))
@@ -571,7 +603,7 @@ public final class MainActivity extends Activity {
         HomeState.Input connection=inputStatus();
         if (connection==HomeState.Input.DISABLED) { directSettings(); return; }
         if (connection!=HomeState.Input.CONNECTED) { setup(); return; }
-        if (!Settings.canDrawOverlays(this)) {openSettings(Settings.ACTION_MANAGE_OVERLAY_PERMISSION);return;}
+        if (!Settings.canDrawOverlays(this)) {openOverlaySettings();return;}
         if (!allowed(Manifest.permission.RECORD_AUDIO)) {ask(Manifest.permission.RECORD_AUDIO,31);return;}
         try {
             DictationService.starting=true; sync();
@@ -584,7 +616,25 @@ public final class MainActivity extends Activity {
     private void sync() {
         inputState=inputStatus();
         if (live() && !DictationService.canRecord(this)) stopService(new Intent(this, DictationService.class));
+        syncRecents();
         for (Runnable binding : bindings) binding.run();
+    }
+    /**
+     * While dictation is active, hide this task from Recents. Swiping a card is a
+     * force-stop on vivo and several other ROMs, which also removes the accessibility
+     * grant; an excluded task is not killed this way. The card is still visible while
+     * the activity itself is on top, and returns when dictation stops.
+     */
+    private void syncRecents() {
+        try {
+            ActivityManager manager = getSystemService(ActivityManager.class);
+            if (manager == null) return;
+            boolean hide = live() || DictationService.starting;
+            for (ActivityManager.AppTask task : manager.getAppTasks()) task.setExcludeFromRecents(hide);
+        } catch (RuntimeException ignored) {
+            // Best-effort: older ROMs may reject the task operation; the foreground
+            // service and the background permission screens are still unaffected.
+        }
     }
 
     @Override public void onRequestPermissionsResult(int code, String[] p, int[] grants) {
