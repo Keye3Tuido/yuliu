@@ -60,6 +60,13 @@ def _hbox(margins: tuple[int, int, int, int] = (0, 0, 0, 0), spacing: int = 0) -
     return box
 
 
+class _NoWheelComboBox(QComboBox):
+    """A dropdown that never changes its selection from mouse-wheel scrolling."""
+
+    def wheelEvent(self, event) -> None:
+        event.ignore()
+
+
 class MainWindow(QMainWindow):
     asr_action_requested = Signal()
     llm_action_requested = Signal()
@@ -528,7 +535,7 @@ class MainWindow(QMainWindow):
         mic_card, mic_box = self._card()
         mic_box.addWidget(_label("麦克风", "sectionTitle"))
         mic_row = _hbox(spacing=10)
-        self.mic_combo = QComboBox()
+        self.mic_combo = _NoWheelComboBox()
         self.mic_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.mic_combo.setMaxVisibleItems(14)
         mic_row.addWidget(self.mic_combo, 1)
