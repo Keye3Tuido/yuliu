@@ -246,3 +246,11 @@ PyInstaller 6.22.3 的 Windows onedir 构建成功（dist/Yuliu，约 193 MB）�
 - **全量 pytest**：**147 passed, 5 skipped**（约 29.6 秒，Windows，Qt offscreen）。
 - **测试隔离**：运行中的语流会占用 `F8`；`test_windows_registered_hotkey_is_reported_as_conflict` 只验证切换键注册占用，后续断言改用 `hold_enabled=False`，避免把另一个进程正常持有的长按键误判成测试失败。
 - **说明**：该轮没有修改 `controller.py` 的停止收尾实现；0.4.0 已包含共享的收尾路径，本轮补的是明确覆盖 toggle 模式的回归测试与文档。
+
+## 18. Windows 管理员权限开机自启（2026-12-29）
+
+- **背景**：0.4.10 的 Windows 开机自启只写当前用户 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`。如果 exe 被设置了“以管理员身份运行此程序”的兼容性标记，登录时 Run 项由普通权限拉起会触发 UAC；无人确认时进程创建失败（Shell-Core 9707/9708 以 PID 0 结束，应用日志没有 `app_start`）。本机实测该标记是重启后语流未自动启动的直接原因。
+- **实现**：`WindowsAutostart` 在进程已提权时用 `schtasks.exe` 创建/刷新当前用户登录计划任务 `Yuliu Autostart`（登录触发器、延迟 `PT10S`、`InteractiveToken`、`HighestAvailable`、`--background`、忽略电池限制、无执行时限、失败重启 2 次），并清理旧 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `Yuliu` 值；未提权时仍写该 Run 值作为回退。取消勾选会删除任务和 Run 值。设置页说明补充：管理员模式下登录自启不弹 UAC。
+- **专项测试**：`tests/test_autostart.py` 6 项通过，覆盖任务 XML 的登录触发器/最高权限/`--background`、普通权限写 Run 项、已有管理员任务时不重复写 Run 项；管理员令牌下真实创建并删除临时任务 `YuliuTests Autostart <uuid>`，同时验证旧 Run 值被清理。全量 pytest：**370 passed, 14 skipped, 1 failed**（失败项为 `tests/test_instance.py::test_second_launcher_restores_running_window_and_allows_restart` 的 PID 断言；本机 `.venv` 的 `python.exe` 是 Python Launcher 重定向器，`Popen` 拿到外层 PID 而脚本内 `os.getpid()` 是子进程，属环境问题，与本次改动无关）。
+- **真实安装验证**：本地构建的 `Yuliu-Windows-x64.exe`（0.4.10，964,002,072 字节）通过内嵌模型 SHA-256 校验后替换安装，旧包备份为 `Yuliu-Windows-x64.exe.before-autostart-fix.bak`。开启配置后由计划任务启动，日志出现 `windows_elevation elevated=True`、`started_hidden_in_background`，进程令牌 `token_elevated=1`；新代码自动把任务描述刷新为“登录后以管理员权限后台启动语流”，主体为 `InteractiveToken` + `HighestAvailable`，旧 Run 值不存在，配置 `autostart=true`。另验证了删除运行中的任务不会结束当前语流进程、`schtasks /Create /F` 可覆盖正在运行的任务。真实“注销→重新登录”仍待人工确认。
+- **cleararch**：`arch_check` 无阻塞或复核项；CMP-01 结论记录在 `.cleararch/decisions.jsonl`。

@@ -1,6 +1,9 @@
-r"""Cross-platform start-at-login support (current user only; no elevation).
+r"""Cross-platform start-at-login support (current user only).
 
-- Windows: HKCU\Software\Microsoft\Windows\CurrentVersion\Run, value "Yuliu".
+- Windows: an elevated process registers a per-user logon Scheduled Task that
+  runs with HighestAvailable, so logon starts the app as administrator without
+  a UAC prompt. A non-elevated process falls back to the current user's
+  HKCU\Software\Microsoft\Windows\CurrentVersion\Run value "Yuliu".
 - macOS: a per-user LaunchAgent plist under ~/Library/LaunchAgents.
 - Both start the current runtime with --background so the app begins in the tray.
 """
@@ -11,13 +14,17 @@ import plistlib
 import shlex
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import Callable, Protocol
+from xml.sax.saxutils import escape
 
 APP_VALUE_NAME = "Yuliu"
 DEFAULT_RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 MAC_LABEL = "io.yuliu.app.autostart"
+WINDOWS_TASK_NAME = "Yuliu Autostart"
+WINDOWS_TASK_DELAY = "PT10S"
 
 
 class AutostartError(RuntimeError):
@@ -47,6 +54,27 @@ def command_preview(*, background: bool = True) -> str:
     return shlex.join(args)
 
 
+def _windows_user_id() -> str:
+    user = os.environ.get("USERNAME", "").strip()
+    domain = os.environ.get("USERDOMAIN", "").strip()
+    if domain and user:
+        return f"{domain}\\{user}"
+    return user or os.environ.get("USER", "").strip()
+
+
+def _process_is_elevated() -> bool:
+    try:
+        from .system.windows import is_process_elevated
+        return bool(is_process_elevated())
+    except Exception:
+        return False
+
+
+def _output_excerpt(result: subprocess.CompletedProcess) -> str:
+    detail = (result.stderr or result.stdout or "").strip()
+    return detail[:240] if detail else f"退出码 {result.returncode}"
+
+
 class Autostart(Protocol):
     supported: bool
     reason: str
@@ -71,49 +99,178 @@ class WindowsAutostart:
     supported = True
     reason = ""
 
-    def __init__(self, *, run_key_path: str = DEFAULT_RUN_KEY, value_name: str = APP_VALUE_NAME):
+    def __init__(
+        self,
+        *,
+        run_key_path: str = DEFAULT_RUN_KEY,
+        value_name: str = APP_VALUE_NAME,
+        task_name: str = WINDOWS_TASK_NAME,
+        elevated: Callable[[], bool] | None = None,
+    ):
         self.run_key_path = run_key_path
         self.value_name = value_name
+        self.task_name = task_name
+        self._elevated = elevated or _process_is_elevated
 
     def is_enabled(self) -> bool:
+        return self._task_exists() or bool(self._read_run_value())
+
+    def read_command(self) -> str:
+        legacy = self._read_run_value()
+        if legacy:
+            return legacy
+        if self._task_exists():
+            return command_preview(background=True)
+        return ""
+
+    def set_enabled(self, enabled: bool) -> None:
+        if enabled:
+            command = runtime_command(background=True)
+            if self._elevated():
+                self._delete_run_value()
+                self._register_task(command)
+            elif self._task_exists():
+                # An elevated logon task already owns startup; never add a second entry.
+                self._delete_run_value()
+            else:
+                self._write_run_value(command)
+        else:
+            self._delete_task()
+            self._delete_run_value()
+
+    # -- legacy current-user Run value -----------------------------------
+
+    def _read_run_value(self) -> str:
         try:
             import winreg
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, self.run_key_path, 0, winreg.KEY_READ) as key:
                 value, _kind = winreg.QueryValueEx(key, self.value_name)
-                return bool(str(value).strip())
+                return str(value).strip()
         except FileNotFoundError:
-            return False
+            return ""
         except OSError as exc:
             raise AutostartError(f"无法读取开机启动设置：{exc}") from exc
 
-    def read_command(self) -> str:
-        try:
-            import winreg
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, self.run_key_path, 0, winreg.KEY_READ) as key:
-                value, _kind = winreg.QueryValueEx(key, self.value_name)
-                return str(value)
-        except FileNotFoundError:
-            return ""
-
-    def set_enabled(self, enabled: bool) -> None:
+    def _write_run_value(self, command: list[str]) -> None:
         import winreg
         try:
-            if enabled:
-                command = subprocess.list2cmdline(runtime_command(background=True))
-                with winreg.CreateKeyEx(
-                    winreg.HKEY_CURRENT_USER, self.run_key_path, 0, winreg.KEY_SET_VALUE
-                ) as key:
-                    winreg.SetValueEx(key, self.value_name, 0, winreg.REG_SZ, command)
-            else:
-                try:
-                    with winreg.OpenKey(
-                        winreg.HKEY_CURRENT_USER, self.run_key_path, 0, winreg.KEY_SET_VALUE
-                    ) as key:
-                        winreg.DeleteValue(key, self.value_name)
-                except FileNotFoundError:
-                    pass
+            command_text = subprocess.list2cmdline(command)
+            with winreg.CreateKeyEx(
+                winreg.HKEY_CURRENT_USER, self.run_key_path, 0, winreg.KEY_SET_VALUE
+            ) as key:
+                winreg.SetValueEx(key, self.value_name, 0, winreg.REG_SZ, command_text)
         except OSError as exc:
             raise AutostartError(f"无法写入开机启动设置：{exc}") from exc
+
+    def _delete_run_value(self) -> None:
+        import winreg
+        try:
+            with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER, self.run_key_path, 0, winreg.KEY_SET_VALUE
+            ) as key:
+                winreg.DeleteValue(key, self.value_name)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            raise AutostartError(f"无法移除旧的开机启动设置：{exc}") from exc
+
+    # -- elevated logon task ---------------------------------------------
+
+    def _schtasks(self, *args: str) -> subprocess.CompletedProcess:
+        try:
+            return subprocess.run(
+                ["schtasks.exe", *args],
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=20,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise AutostartError(f"无法调用 Windows 任务计划程序：{exc}") from exc
+
+    def _task_exists(self) -> bool:
+        return self._schtasks("/Query", "/TN", self.task_name).returncode == 0
+
+    def _register_task(self, command: list[str]) -> None:
+        xml = self._task_xml(command)
+        temp: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                "w", encoding="utf-16", prefix="yuliu-autostart-", suffix=".xml", delete=False
+            ) as handle:
+                handle.write(xml)
+                temp = Path(handle.name)
+            result = self._schtasks("/Create", "/TN", self.task_name, "/XML", str(temp), "/F")
+            if result.returncode != 0:
+                raise AutostartError("无法创建管理员开机启动任务：" + _output_excerpt(result))
+        except OSError as exc:
+            raise AutostartError(f"无法写入开机启动任务配置：{exc}") from exc
+        finally:
+            if temp is not None:
+                try:
+                    temp.unlink()
+                except OSError:
+                    pass
+
+    def _delete_task(self) -> None:
+        if not self._task_exists():
+            return
+        result = self._schtasks("/Delete", "/TN", self.task_name, "/F")
+        if result.returncode != 0 and self._task_exists():
+            raise AutostartError("无法移除开机启动任务：" + _output_excerpt(result))
+
+    def _task_xml(self, command: list[str]) -> str:
+        user = escape(_windows_user_id())
+        executable = command[0]
+        arguments = subprocess.list2cmdline(command[1:])
+        workdir = str(Path(executable).parent) if getattr(sys, "frozen", False) else str(Path.cwd())
+        lines = [
+            '<?xml version="1.0" encoding="UTF-16"?>',
+            '<Task version="1.3" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">',
+            '  <RegistrationInfo>',
+            '    <Description>登录后以管理员权限后台启动语流</Description>',
+            '  </RegistrationInfo>',
+            '  <Principals>',
+            '    <Principal id="Author">',
+            f'      <UserId>{user}</UserId>',
+            '      <LogonType>InteractiveToken</LogonType>',
+            '      <RunLevel>HighestAvailable</RunLevel>',
+            '    </Principal>',
+            '  </Principals>',
+            '  <Settings>',
+            '    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>',
+            '    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>',
+            '    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>',
+            '    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>',
+            '    <RestartOnFailure>',
+            '      <Count>2</Count>',
+            '      <Interval>PT1M</Interval>',
+            '    </RestartOnFailure>',
+            '    <IdleSettings>',
+            '      <StopOnIdleEnd>false</StopOnIdleEnd>',
+            '      <RestartOnIdle>false</RestartOnIdle>',
+            '    </IdleSettings>',
+            '    <UseUnifiedSchedulingEngine>true</UseUnifiedSchedulingEngine>',
+            '  </Settings>',
+            '  <Triggers>',
+            '    <LogonTrigger>',
+            '      <Enabled>true</Enabled>',
+            f'      <UserId>{user}</UserId>',
+            f'      <Delay>{WINDOWS_TASK_DELAY}</Delay>',
+            '    </LogonTrigger>',
+            '  </Triggers>',
+            '  <Actions Context="Author">',
+            '    <Exec>',
+            f'      <Command>{escape(executable)}</Command>',
+            f'      <Arguments>{escape(arguments)}</Arguments>',
+            f'      <WorkingDirectory>{escape(workdir)}</WorkingDirectory>',
+            '    </Exec>',
+            '  </Actions>',
+            '</Task>',
+            '',
+        ]
+        return "\n".join(lines)
 
 
 class MacAutostart:

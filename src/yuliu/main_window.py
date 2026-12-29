@@ -38,6 +38,13 @@ from .updates import PAGE as RELEASES_PAGE
 from .visuals import OrbView, make_icon
 
 
+def _autostart_default_note() -> str:
+    if sys.platform == "win32":
+        return ("登录后自动驻留系统托盘，按快捷键就能听写。以管理员身份运行时，"
+                "开机自启也会使用管理员权限且登录时不弹 UAC。不会自动打开主窗口。")
+    return "登录后自动驻留系统托盘 / 菜单栏，按快捷键就能听写。不会自动打开主窗口。"
+
+
 def _label(text: str = "", role: str = "", *, wrap: bool = False) -> QLabel:
     label = QLabel(text)
     if role:
@@ -547,7 +554,7 @@ class MainWindow(QMainWindow):
         self.autostart_check = QCheckBox("开机时自动启动语流（后台运行）")
         startup_box.addWidget(self.autostart_check)
         self.autostart_note = _label(
-            "登录后自动驻留系统托盘 / 菜单栏，按快捷键就能听写。不会自动打开主窗口。", "tiny", wrap=True)
+            _autostart_default_note(), "tiny", wrap=True)
         startup_box.addWidget(self.autostart_note)
         self.background_check = QCheckBox("关闭主窗口后继续在后台运行（系统托盘 / 菜单栏）")
         startup_box.addWidget(self.background_check)
@@ -662,8 +669,7 @@ class MainWindow(QMainWindow):
         self._autostart_supported = bool(supported)
         if supported:
             self.autostart_check.setEnabled(True)
-            self.autostart_note.setText(
-                "登录后自动驻留系统托盘 / 菜单栏，按快捷键就能听写。不会自动打开主窗口。")
+            self.autostart_note.setText(_autostart_default_note())
         else:
             self.autostart_check.setChecked(False)
             self.autostart_check.setEnabled(False)

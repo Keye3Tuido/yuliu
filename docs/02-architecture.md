@@ -216,9 +216,9 @@ Git 不存权重。打包脚本按固定长度及 SHA-256 校验七个模型文�
 - **启动入口**：`Yuliu.cmd` 双击后确保 `.venv` 与依赖存在，再用 `pythonw.exe -m yuliu` 启动（传 `--background` 可只驻留托盘）；`Yuliu.command` 是 macOS 的等价脚本。`YULIU_LAUNCHER_CONSOLE=1` 可让 Windows 启动器使用有控制台的 python.exe 便于诊断。
 - **PyInstaller 分发**：Windows 的 `Yuliu.spec` 构建 onedir 可执行目录；macOS 的 `packaging/yuliu_macos.spec` 构建 `.app`（`LSUIElement=true`，菜单栏应用）。GitHub Actions `release.yml` 在版本标签上输出双平台 zip，签名/公证仍需人工补全。
 - **后台启动**：CLI `--background` 让 Qt 主循环运行、托盘存在时不显示主窗口；若没有托盘则退回显示窗口。它不依赖自动启动，可单独使用。
-- **开机自启**：`autostart.py` 使用当前用户范围的后端：Windows 写 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `Yuliu` 值；macOS 写 `~/Library/LaunchAgents/io.yuliu.app.autostart.plist` 并 `launchctl bootstrap`。命令统一为 `[当前解释器或打包 exe, (-m yuliu if source), --background]`，不请求管理员权限，不改系统级服务。
+- **开机自启**：`autostart.py` 使用当前用户范围的后端。Windows 在进程已提权时用 `schtasks.exe` 注册/刷新当前用户的登录计划任务 `Yuliu Autostart`：登录触发器延迟 10 秒（`PT10S`），`InteractiveToken` + `HighestAvailable` 执行 `[当前解释器或打包 exe, (-m yuliu if source), --background]`，并清理旧的 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `Yuliu` 值；普通权限下仍写该 Run 值作为回退。macOS 写 `~/Library/LaunchAgents/io.yuliu.app.autostart.plist` 并 `launchctl bootstrap`。不安装系统服务或驱动。
 - **配置**：`autostart` 默认 `false`（用户明确勾选后才写入 OS 设置）；`continue_in_background` 默认 `true`。保存设置时先尝试 OS 写入，失败则回退复选框与配置并显示错误；已启用时每次启动按当前位置刷新命令。关闭窗口：托盘存在且后台选项开启 → 隐藏；否则退出。
-- **安全边界**：自启是当前用户登录项，不含管理员、守护进程或隐藏遥测。macOS 的 LaunchAgent 与 `.app` 路径未真机验收；Windows 用隔离注册表键单元测试了写入/读取/删除，真实的注销再登录需人工确认。
+- **安全边界**：自启仍是当前用户范围，不含系统服务、守护进程或隐藏遥测。Windows 管理员模式下计划任务以当前用户、最高权限运行，用于在登录后保持与手动启动一致的管理员权限且不弹出 UAC；普通权限模式只写当前用户 Run 项。macOS 的 LaunchAgent 与 `.app` 路径未真机验收；Windows 已用隔离注册表键和临时计划任务测试写入/读取/删除，真实的注销再登录需人工确认。
 
 ## 10. 快捷键捕获与模型来源配置（2026-12-26）
 

@@ -108,7 +108,7 @@ macOS（还需 Xcode Command Line Tools；首次录音/控制其他应用时需�
 
 在“设置 → 启动与后台”中：
 
-- **开机时自动启动语流（后台运行）**：默认关闭，仅在你勾选并保存后启用。Windows 写入当前用户的 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`，macOS 安装 `~/Library/LaunchAgents/io.yuliu.app.autostart.plist`；不需要管理员权限。
+- **开机时自动启动语流（后台运行）**：默认关闭，仅在你勾选并保存后启用。Windows 以管理员身份运行时会注册当前用户的登录计划任务 `Yuliu Autostart`：登录后延迟 10 秒以最高权限执行 `--background`，不弹 UAC；普通权限下回退为当前用户的 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 值。取消勾选会删除对应启动项。macOS 安装 `~/Library/LaunchAgents/io.yuliu.app.autostart.plist`。
 - 登录自启使用 `--background` 启动：主窗口不出现，应用留在系统托盘 / macOS 菜单栏，热键仍可用。
 - **关闭主窗口后继续在后台运行**：默认开启（有托盘时）。取消勾选并保存后，关闭主窗口会退出应用并停止热键；“退出语流”托盘菜单始终可用。
   再次打开语流会显示正在运行的主窗口，不会重复加载模型或注册快捷键。
@@ -201,7 +201,7 @@ Windows 目录版、单文件版和 Apple Silicon 应用都在构建前校验三
 - 没有自动对话式润色、自定义词典、自动热插拔恢复。没有 GPU 加速；使用 CPU 推理。
 - macOS 发布包仅面向 Apple Silicon；已在本机验证离线识别和模拟写入，更多场景见 [macOS 验收清单](docs/04-macos-checklist.md)。
 - 模型随完整包分发，不在 Git 仓库内。模型和运行时许可见[许可清单](docs/05-licenses.md)。
-- 开机自启默认关闭；Windows 注册表配置已用隔离测试键验证，真实的“注销→重新登录”未在此环境执行；macOS LaunchAgent 仍需登录后验证。macOS 源码 `.command` 会打开终端窗口，发布版 `.app` 更接近普通桌面体验。
+- 开机自启默认关闭；Windows 已用隔离注册表键与临时计划任务验证配置的写入、读取和删除，真实的“注销→重新登录”仍需人工确认；macOS LaunchAgent 仍需登录后验证。macOS 源码 `.command` 会打开终端窗口，发布版 `.app` 更接近普通桌面体验。
 
 ## 上传到 GitHub
 

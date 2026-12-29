@@ -91,7 +91,7 @@
 | # | 问题 | 决定 | 边界 / 验证 |
 | --- | --- | --- | --- |
 | D13 | 如何做到一键启动 | Windows 双击 `Yuliu.cmd`（首次自动建 `.venv` 并安装）或下载单文件 `Yuliu-Windows-x64.exe`，macOS 双击 `Yuliu.command` 或 `.app`；由 PyInstaller 与 GitHub Actions 生成发布产物 | 源码 `.command` 会打开终端；`.app` 和 macOS release 路径尚未在 Mac 真机验证 |
-| D14 | 开机自启的范围 | 仅当前用户，默认关闭；设置页勾选后写 Windows `HKCU…\Run` 或 macOS LaunchAgent；使用 `--background` 隐藏启动，不请求管理员权限 | 不用系统级服务；失败时回退复选框并提示；移动安装位置后会按当前位置刷新 |
+| D14 | 开机自启的范围 | 仅当前用户，默认关闭；设置页勾选后：Windows 以管理员身份运行时注册最高权限登录计划任务 `Yuliu Autostart`，普通权限时写 `HKCU…\Run`；macOS 写 LaunchAgent；使用 `--background` 隐藏启动 | 不安装系统服务或驱动；管理员模式的计划任务与当前运行权限一致，登录时不需确认 UAC；失败时回退复选框并提示；移动安装位置后会按当前位置刷新 |
 | D15 | 关闭窗口是否继续后台运行 | 有托盘时默认继续后台运行；设置中可取消，取消后关闭窗口会退出应用并停止热键 | 无托盘时 `--background` 退回显示窗口；托盘菜单“退出”始终真正退出 |
 | D16 | 是否 fork 成熟项目 | 不 fork，继续维护 MIT 语流；Handy 作为参考与未来迁移候选，不复制 VoiceInk（GPL）代码；默认离线栈保持 X-ASR 480 ms + Qwen3.5 0.8B，并允许外部服务换更大模型 | 原因、证据和重评估触发条件见 [ADR 0002](adr/0002-fork-and-model-strategy.md) |
 | D17 | 要不要换成更大的常驻模型 | 以本机真实样例复评后，保留 X-ASR 480 ms int8 与 Qwen3.5 0.8B Q4_K_M，采用更明确的校对提示；960 ms / 2B / 0.8B Q8 未进入默认 | 15 条语音、18 个片段的小样本：提示优化让修正从 5/8→6/8；960 ms 首个部分结果晚约 0.5 秒，2B 没有质量优势且更慢；见 [ADR 0003](adr/0003-model-upgrade-recheck.md) |
