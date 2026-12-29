@@ -63,7 +63,7 @@
 
 ## 8. 麦克风设备变动自动刷新（2026-12-29）
 
-- [ ] 先在“设置 → 授权并重新检查”授予辅助功能，并在首次录音时允许麦克风；启动日志应出现 `device_monitor available=True`（日志位于 `~/Library/Application Support/Yuliu/logs/yuliu.log`）。
-- [ ] 保持设置页打开，接入再移除一个 USB 或蓝牙麦克风：设备下拉框应在约 1 秒内自动出现/消失该设备，无需点击“刷新设备”或重启应用。
-- [ ] 录音过程中插拔麦克风：当前听写按既有麦克风异常路径结束或收尾；回到待命后设备列表刷新为最新状态。
-- [ ] 检查打包后的 `Yuliu.app` 内含 `Qt6Multimedia` 与 `multimedia` 插件（PyInstaller 的 `PySide6.QtMultimedia` hook 收集）；若收不到系统通知，先确认日志中的 `device_monitor available`，并继续用“刷新设备”核对端口状态。
+- [x] 启动日志出现 `device_monitor available=True`（2026-12-29，源码版与本地 PyInstaller 构建版均已确认；日志位于 `~/Library/Application Support/Yuliu/logs/yuliu.log`）。
+- [ ] 保持设置页打开，接入再移除一个 USB 或蓝牙麦克风：设备下拉框应在约 1 秒内自动出现/消失该设备，无需点击“刷新设备”或重启应用。**已用临时 CoreAudio 聚合输入设备在源码版与打包版验证自动出现/移除（约 2.0 秒内出现、约 1.4 秒内消失，含界面读取耗时），物理 USB/蓝牙麦克风尚未实测。**
+- [ ] 录音过程中插拔麦克风：当前听写按既有麦克风异常路径结束或收尾；回到待命后设备列表刷新为最新状态。**未实测录音中插拔；单元测试覆盖挂起与回到待命后刷新。**
+- [x] 打包后的 `Yuliu.app` 内含 `Qt6Multimedia` 与 `multimedia` 插件（2026-12-29 本地构建确认：`QtMultimedia.framework`、`PySide6.QtMultimedia`、`libdarwinmediaplugin.dylib`、`libffmpegmediaplugin.dylib`）。若收不到系统通知，先确认日志中的 `device_monitor available`，并继续用“刷新设备”核对端口状态。
