@@ -19,6 +19,7 @@ from .audio import list_input_devices, refresh_input_devices
 from .autostart import AutostartError, get_autostart_manager
 from .config import AppConfig, ConfigStore
 from .controller import DictationController
+from .device_monitor import AudioDeviceMonitor
 from .instance import DesktopInstance
 from .update_install import confirm_start, consume_repair_choice
 from .update_ui import KEY as UPDATE_KEY, UpdateManager
@@ -162,6 +163,10 @@ class YuliuApp(QObject):
         )
         self.overlay = FloatingOverlay(self.controller)
         self.window = MainWindow(self.config, self.paths)
+        self._device_monitor = AudioDeviceMonitor(self)
+        self._devices_refresh_pending = False
+        self._device_snapshot: tuple | None = None
+        logger.info("device_monitor available=%s", self._device_monitor.available)
         self._model_windows: dict[str, object] = {}
         self.tasks = TaskRunner(self)
         self.tray: QSystemTrayIcon | None = None
@@ -182,6 +187,7 @@ class YuliuApp(QObject):
         if sys.platform == "darwin":
             self.qt_app.applicationStateChanged.connect(self._on_app_state_changed)
         self.window.devices_refresh_requested.connect(lambda: self._refresh_devices(notify=True))
+        self._device_monitor.changed.connect(self._on_devices_changed)
         self.window.hidden_to_tray.connect(self._on_hidden_to_tray)
         self.window.close_to_quit.connect(self.quit_app)
         self.window.shortcut_capture_changed.connect(self._hotkeys.set_capture_mode)
@@ -327,17 +333,36 @@ class YuliuApp(QObject):
                 pass
 
     # -- devices / permissions ------------------------------------------
-    def _refresh_devices(self, *, notify: bool = False, rescan: bool = False) -> None:
+    def _refresh_devices(
+        self, *, notify: bool = False, rescan: bool = False, skip_unchanged: bool = False
+    ) -> None:
         try:
             devices = refresh_input_devices() if (notify or rescan) else list_input_devices()
         except Exception:
             devices = []
+        snapshot = (tuple(devices), self.config.microphone)
+        if skip_unchanged and snapshot == self._device_snapshot:
+            return
+        self._device_snapshot = snapshot
         self.window.set_devices(devices, self.config.microphone)
         if notify:
             if devices:
                 self.window.show_notice(f"检测到 {len(devices)} 个输入设备。", "info")
             else:
                 self.window.show_notice("没有检测到可用的输入设备。请连接麦克风后点击“刷新设备”。", "warn")
+
+    def _on_devices_changed(self) -> None:
+        # A PortAudio rescan must wait until the active capture has closed.
+        if self.controller.state != "idle":
+            self._devices_refresh_pending = True
+            return
+        self._devices_refresh_pending = False
+        self._refresh_devices(notify=False, rescan=True, skip_unchanged=True)
+
+    def _flush_device_refresh(self) -> None:
+        if self._devices_refresh_pending and self.controller.state == "idle":
+            self._devices_refresh_pending = False
+            self._refresh_devices(notify=False, rescan=True, skip_unchanged=True)
 
     def _use_default_microphone(self) -> None:
         cfg = replace(self.config, microphone=None)
@@ -1090,6 +1115,8 @@ class YuliuApp(QObject):
             else:
                 self.tray.setIcon(make_icon("ready"))
                 self.tray.setToolTip("语流 · 待命")
+        if state == "idle":
+            self._flush_device_refresh()
 
 
 def run_gui(argv: list[str] | None = None, *, start_hidden: bool = False, update_token: str = "") -> int:

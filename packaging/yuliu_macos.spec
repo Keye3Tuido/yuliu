@@ -31,6 +31,9 @@ for package in ("sherpa_onnx", "sounddevice"):
     hiddenimports += h
 hiddenimports += collect_submodules("pynput")
 hiddenimports += collect_submodules("yuliu")
+# Device hotplug notifications use QMediaDevices; include QtMultimedia and its
+# multimedia plugin even though the import in device_monitor.py is guarded.
+hiddenimports += ["PySide6.QtMultimedia"]
 # PyObjC modules are imported lazily by the macOS input/overlay path.
 hiddenimports += ["ApplicationServices", "Quartz", "AppKit", "Foundation", "CoreFoundation"]
 

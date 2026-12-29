@@ -545,7 +545,9 @@ class MainWindow(QMainWindow):
         self.mic_refresh_button.clicked.connect(self.devices_refresh_requested.emit)
         mic_row.addWidget(self.mic_refresh_button)
         mic_box.addLayout(mic_row)
-        self.mic_hint = _label("默认使用系统输入设备。所选麦克风不可用时会自动刷新设备列表，仍不可用则切换到系统默认设备。", "tiny", wrap=True)
+        self.mic_hint = _label(
+            "默认使用系统输入设备。麦克风接入或移除时列表会自动刷新；所选麦克风不可用时会重扫，仍不可用则切换到系统默认设备。",
+            "tiny", wrap=True)
         mic_box.addWidget(self.mic_hint)
         box.addWidget(mic_card)
 

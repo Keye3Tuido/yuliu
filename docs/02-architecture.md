@@ -28,6 +28,7 @@
 - `AsrWorker` 独占一个 `OnlineStream`，每次 `accept_waveform` 后尽可能 `decode_stream`，发生变化就发出部分结果；停止时先读完队列，再分 15 步补 1.5 秒尾静音、边解码边发出新增的部分结果，最后 `input_finished()` 并发最终结果。
 - 修正在线程池中执行；`llama-server` 是独立子进程。修正永远不阻塞识别或原始文字上屏。
 - 悬浮胶囊是独立顶层窗口：`Tool | FramelessWindowHint | WindowStaysOnTopHint | WindowTransparentForInput | WindowDoesNotAcceptFocus`，并设置 `WA_ShowWithoutActivating` 与 `WA_TransparentForMouseEvents`，不抢焦点、可点击穿透。
+- 设备列表刷新：`AudioDeviceMonitor`（`device_monitor.py`）订阅 `QMediaDevices.audioInputsChanged`（Windows/macOS 的 OS 设备变更通知），400 ms 去抖后通知应用重扫。`refresh_input_devices()` 只在没有打开的采集流时重启 PortAudio 以看到新设备（CoreAudio 尤其需要）；录音中（listening / finalizing）的刷新请求挂起，控制器回到 `idle` 后执行。设备列表和当前选择都未变化时不重建设置页下拉框。QtMultimedia 不可用或未发出通知时，保留手动“刷新设备”与启动/采集失败时的重扫。
 
 ## 2. 会话状态机
 
@@ -207,7 +208,7 @@ Git 不存权重。打包脚本按固定长度及 SHA-256 校验七个模型文�
 
 - 不做历史存储或撤销整段；只有内存中的“上次听写”预览和复制。撤销由目标应用承担，且逐字符/退格会打断其撤销栈。
 - 焦点在哪就写到哪里：Windows 以前台窗口（优先其聚焦子控件）为目标，macOS 以当前前台焦点为目标；焦点处有没有输入框、是不是只读、有没有选区接口都不阻止输出。没有可用选区时流式追加稳定片段，不回删已有文字。只有完全没有焦点、输入权限不可用或焦点是密码/安全框时不写；提权窗口受 UIPI 限制，游戏/远程桌面未覆盖。
-- 没有热插拔恢复、领域热词、个人词典 UI、翻译或格式化。
+- 麦克风接入或移除会自动刷新设备列表，但不会把进行中的录音无缝迁移到另一只麦克风；没有领域热词、个人词典 UI、翻译或格式化。
 - macOS 仍需真机验收：见 [macOS 验收清单](04-macos-checklist.md)。
 - Windows 真实输入验证覆盖了 WinUI Notepad、真实 SendInput Unicode 与退格；浏览器和 Electron 的实际输入兼容性仍需逐应用确认。
 
